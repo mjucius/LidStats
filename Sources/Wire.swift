@@ -11,7 +11,6 @@ struct Request: Codable {
     enum Action: String, Codable { case status, start, stop, setBatteryCutoff, repairSleep }
     let action: Action
     var hours: Int? = nil
-    var wantsChipPower: Bool? = nil
     var batteryCutoff: Int? = nil
     var startRequestedAtUptime: TimeInterval? = nil
     var startExpiresAtUptime: TimeInterval? = nil
@@ -46,9 +45,6 @@ struct Status: Codable {
     var error: String? = nil
     var sessionActive: Bool? = nil
     var lidHistory: [LidActivity]? = nil
-    var chipWatts: Double? = nil
-    var chipSampleAge: Int? = nil
-    var supportsChipPower: Bool? = nil
     var recoveryRequired: Bool? = nil
     var supportsSafetyWatch: Bool? = nil
     var helperProtocolRevision: Int? = nil

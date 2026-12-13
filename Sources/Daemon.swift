@@ -30,7 +30,6 @@ enum Daemon {
         }
         umask(0o077)
         let sessions = try Sessions()
-        let chipPower = ChipPower()
         let listener = try LocalSocket.open()
         // The listening socket is private to the installing account.
         if unlink(socketPath) != 0 && errno != ENOENT { throw LocalSocket.systemError("Removing stale socket") }
@@ -73,12 +72,6 @@ enum Daemon {
                         if recoveryOnly {
                             status.supportsSafetyWatch = false
                             return status
-                        }
-                        status.supportsChipPower = true
-                        if request.action == .status, request.wantsChipPower == true, status.lidClosed == false,
-                           let reading = chipPower.latestAndRefresh() {
-                            status.chipWatts = reading.watts
-                            status.chipSampleAge = reading.age
                         }
                         return status
                     }

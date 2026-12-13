@@ -1,5 +1,6 @@
 import AppKit
 import Darwin
+import IOKit
 
 final class MenuStats {
     private struct Traffic {
@@ -12,6 +13,20 @@ final class MenuStats {
     private(set) var cpu: Int?
     private var upload: Double?
     private var download: Double?
+    private var power: PowerReading?
+
+    /// Power flow reported by the battery gauge. Watts; battery is positive while charging.
+    struct PowerReading {
+        var external = false
+        var input: Double?
+        var load: Double?
+        var battery: Double?
+        var adapterWatts: Int?
+        var charging = false
+    }
+
+    /// Which way power is flowing: input above system draw, or system draw above input.
+    enum Flow { case charging, draining }
     private var activeRingImage: NSImage?
     private var activeRing: SessionRing?
 
@@ -31,12 +46,17 @@ final class MenuStats {
 
     enum Metric: String, CaseIterable {
         case cpu = "CPU"
-        case chip = "Chip"
+        case power = "Power"
         case upload = "Upload"
         case download = "Download"
         case thermal = "Thermal"
 
-        var title: String { self == .chip ? "Chip Power" : rawValue }
+        var title: String {
+            switch self {
+            case .power: return "System Power"
+            default: return rawValue
+            }
+        }
         var isNetwork: Bool { self == .upload || self == .download }
         var colorKey: String { "menu\(rawValue)Color" }
     }
@@ -47,8 +67,9 @@ final class MenuStats {
         var seen = Set<Metric>()
         return (saved + Metric.allCases).filter { seen.insert($0).inserted }
     }()
-    private(set) var hidden = Set((UserDefaults.standard.stringArray(forKey: "hiddenMenuStats") ?? [])
-        .compactMap(Metric.init(rawValue:)))
+    static let defaultHidden: Set<Metric> = []
+    private(set) var hidden = UserDefaults.standard.stringArray(forKey: "hiddenMenuStats")
+        .map { Set($0.compactMap(Metric.init(rawValue:))) } ?? MenuStats.defaultHidden
     private(set) var stackNetwork = UserDefaults.standard.object(forKey: "stackMenuNetwork") as? Bool ?? true
     private var customColors: [Metric: NSColor] = {
         var colors: [Metric: NSColor] = [:]
@@ -58,8 +79,21 @@ final class MenuStats {
         }
         return colors
     }()
+    private var customFlowColors: [Flow: NSColor] = {
+        var colors: [Flow: NSColor] = [:]
+        for flow in [Flow.charging, .draining] {
+            guard let data = UserDefaults.standard.data(forKey: MenuStats.colorKey(for: flow)) else { continue }
+            colors[flow] = try? NSKeyedUnarchiver.unarchivedObject(ofClass: NSColor.self, from: data)
+        }
+        return colors
+    }()
 
-    func save(order: [Metric], hidden: Set<Metric>, colors: [Metric: NSColor], stackNetwork: Bool) {
+    private static func colorKey(for flow: Flow) -> String {
+        flow == .charging ? "menuPowerChargingColor" : "menuPowerDrainingColor"
+    }
+
+    func save(order: [Metric], hidden: Set<Metric>, colors: [Metric: NSColor], flowColors: [Flow: NSColor],
+              stackNetwork: Bool) {
         self.order = order
         self.hidden = hidden
         self.stackNetwork = stackNetwork
@@ -73,12 +107,29 @@ final class MenuStats {
             }
             UserDefaults.standard.set(data, forKey: metric.colorKey)
         }
+        customFlowColors = flowColors.mapValues { $0.withAlphaComponent(1) }
+        for flow in [Flow.charging, .draining] {
+            let data = customFlowColors[flow].flatMap {
+                try? NSKeyedArchiver.archivedData(withRootObject: $0, requiringSecureCoding: true)
+            }
+            UserDefaults.standard.set(data, forKey: Self.colorKey(for: flow))
+        }
     }
+
+    func color(for flow: Flow, dark: Bool) -> NSColor {
+        if let color = customFlowColors[flow] { return color }
+        switch flow {
+        case .charging: return NSColor(srgbRed: dark ? 0.3 : 0.1, green: dark ? 0.85 : 0.55, blue: dark ? 0.4 : 0.2, alpha: 1)
+        case .draining: return NSColor(srgbRed: dark ? 1 : 0.8, green: dark ? 0.35 : 0.1, blue: dark ? 0.3 : 0.1, alpha: 1)
+        }
+    }
+
+    func customColor(for flow: Flow) -> NSColor? { customFlowColors[flow] }
 
     func color(for metric: Metric, dark: Bool) -> NSColor {
         if let color = customColors[metric] { return color }
         switch metric {
-        case .cpu, .chip, .thermal: return dark ? .white : .black
+        case .cpu, .power, .thermal: return dark ? .white : .black
         case .upload: return NSColor(srgbRed: dark ? 1 : 0.65, green: dark ? 0.69 : 0.27, blue: 0.16, alpha: 1)
         case .download: return NSColor(srgbRed: dark ? 0.42 : 0, green: dark ? 0.78 : 0.33, blue: dark ? 1 : 0.66, alpha: 1)
         }
@@ -87,6 +138,8 @@ final class MenuStats {
     func customColor(for metric: Metric) -> NSColor? { customColors[metric] }
 
     func sample() {
+        power = hidden.contains(.power) ? nil : Self.powerReading()
+
         cpu = nil
         if !hidden.contains(.cpu), let ticks = cpuTicks() {
             if let previousCPU {
@@ -173,6 +226,40 @@ final class MenuStats {
         }
     }
 
+    private static func powerReading() -> PowerReading? {
+        let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSmartBattery"))
+        guard service != IO_OBJECT_NULL else { return nil }
+        defer { IOObjectRelease(service) }
+        var unmanaged: Unmanaged<CFMutableDictionary>?
+        guard IORegistryEntryCreateCFProperties(service, &unmanaged, kCFAllocatorDefault, 0) == KERN_SUCCESS,
+              let properties = unmanaged?.takeRetainedValue() as? [String: Any] else { return nil }
+        // The gauge stores signed values; NSNumber's int64Value recovers the sign.
+        func number(_ value: Any?) -> Int64? { (value as? NSNumber)?.int64Value }
+
+        var reading = PowerReading()
+        reading.external = properties["ExternalConnected"] as? Bool ?? false
+        reading.charging = properties["IsCharging"] as? Bool ?? false
+        reading.adapterWatts = (properties["AdapterDetails"] as? [String: Any])
+            .flatMap { number($0["Watts"]) }.map(Int.init).flatMap { $0 > 0 ? $0 : nil }
+        let telemetry = properties["PowerTelemetryData"] as? [String: Any] ?? [:]
+        if let batteryPower = number(telemetry["BatteryPower"]) {
+            reading.battery = Double(batteryPower) / 1000
+        } else if let millivolts = number(properties["Voltage"]), let milliamps = number(properties["Amperage"]) {
+            reading.battery = Double(millivolts) * Double(milliamps) / 1_000_000
+        }
+        if reading.external {
+            reading.input = number(telemetry["SystemPowerIn"]).map { Double($0) / 1000 }
+        } else {
+            reading.input = 0
+        }
+        if let load = number(telemetry["SystemLoad"]) {
+            reading.load = Double(load) / 1000
+        } else if let input = reading.input, let battery = reading.battery {
+            reading.load = max(0, input - battery)
+        }
+        return reading
+    }
+
     private func rate(_ bytes: Double?) -> String {
         guard let bytes else { return "—" }
         if bytes < 1_000 { return "\(min(999, Int(bytes.rounded()))) B/s" }
@@ -187,7 +274,7 @@ final class MenuStats {
         return String(format: "%.0f %@", unit == "GB/s" ? value : min(999, value.rounded()), unit)
     }
 
-    func render(chipWatts: Double?, chipSampleAge: Int? = nil, active: Bool, uncertain: Bool = false,
+    func render(active: Bool, uncertain: Bool = false,
                 thermalState: ProcessInfo.ThermalState = ProcessInfo.processInfo.thermalState,
                 on button: NSStatusBarButton) {
         let thermal: (display: String, full: String)
@@ -199,9 +286,18 @@ final class MenuStats {
         @unknown default: thermal = ("—", "Unknown")
         }
         let cpuValue = cpu.map { "\($0)%" } ?? "—"
-        let power = chipWatts.map { String(format: $0 < 99.95 ? "%.1f W" : "%.0f W", $0) } ?? "N/A"
         let up = rate(upload)
         let down = rate(download)
+        func watts(_ value: Double?) -> String {
+            guard let value else { return "—" }
+            return String(format: "%.0f W", min(999, abs(value).rounded()))
+        }
+        let batteryFlow: Flow? = power?.battery.flatMap { abs($0) < 0.5 ? nil : ($0 > 0 ? .charging : .draining) }
+        // CHG and SYS share one color: green when input exceeds system draw, red when draw exceeds input.
+        var balance: Flow?
+        if let input = power?.input, let load = power?.load, abs(input - load) >= 0.5 {
+            balance = input > load ? .charging : .draining
+        }
 
         let dark = button.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         let ink: NSColor = dark ? .white : .black
@@ -211,7 +307,8 @@ final class MenuStats {
         let fraction = CGFloat(cpu ?? 0) / 100
         let pixel = 1 / (button.window?.backingScaleFactor ?? 1)
         var groups: [[Metric]] = []
-        for metric in order where !hidden.contains(metric) {
+        // Thermal pressure only takes menu bar space once macOS reports Fair or higher.
+        for metric in order where !hidden.contains(metric) && !(metric == .thermal && thermalState == .nominal) {
             if stackNetwork, metric.isNetwork, groups.last?.first?.isNetwork == true {
                 groups[groups.count - 1].append(metric)
             } else {
@@ -248,10 +345,18 @@ final class MenuStats {
                     reservedWidth = max(reservedWidth, cpuTextInset + styled("100%", size: 9, color: color).size().width)
                     lines.append((styled("CPU", size: 8, color: color), cpuTextInset, 11))
                     lines.append((styled(cpuValue, size: 9, color: color), cpuTextInset, 1))
-                case .chip:
-                    reservedWidth = max(reservedWidth, styled("99.9 W", size: 9, color: color).size().width)
-                    lines.append((styled("CHIP", size: 8, color: color), 0, 11))
-                    lines.append((styled(power, size: 9, color: color), 0, 1))
+                case .power:
+                    let color = balance.map { self.color(for: $0, dark: dark) } ?? color
+                    let labelWidth = ["CHG ", "SYS "].map { styled($0, size: 8, color: color).size().width }.max() ?? 0
+                    let valueWidth = styled("999 W", size: 8, color: color, boldValue: "999").size().width
+                    reservedWidth = max(reservedWidth, labelWidth + valueWidth)
+                    for (label, value, y) in [("CHG", power?.input, CGFloat(11)), ("SYS", power?.load, CGFloat(1))] {
+                        let text = watts(value)
+                        let value = styled(text, size: 8, color: color,
+                                           boldValue: text.split(separator: " ", maxSplits: 1).first)
+                        lines.append((styled(label, size: 8, color: color), 0, y))
+                        lines.append((value, labelWidth + valueWidth - value.size().width, y))
+                    }
                 case .thermal:
                     lines.append((styled("HEAT", size: 8, color: color), 0, 11))
                     lines.append((styled(thermal.display, size: 9, color: color), 0, 1))
@@ -333,12 +438,23 @@ final class MenuStats {
         for metric in order where !hidden.contains(metric) {
             switch metric {
             case .cpu: labels.append("CPU \(cpuValue)")
-            case .chip:
-                var chipLabel = "Chip power \(chipWatts == nil ? "unavailable" : power)"
-                if let chipSampleAge, chipWatts != nil, chipSampleAge >= 5 {
-                    chipLabel += " (sampled \(chipSampleAge)s ago)"
+            case .power:
+                guard let power else { labels.append("System power unavailable"); break }
+                var parts: [String] = []
+                if power.external {
+                    var input = "Charger input \(watts(power.input))"
+                    if let rated = power.adapterWatts { input += " of \(rated) W" }
+                    parts.append(input)
+                } else {
+                    parts.append("On battery")
                 }
-                labels.append(chipLabel)
+                parts.append("system draw \(watts(power.load))")
+                switch batteryFlow {
+                case .charging: parts.append("battery charging \(watts(power.battery))")
+                case .draining: parts.append("battery draining \(watts(power.battery))")
+                case nil: parts.append(power.battery == nil ? "battery flow unavailable" : "battery steady")
+                }
+                labels.append(parts.joined(separator: " · "))
             case .upload: labels.append("Upload \(up)")
             case .download: labels.append("Download \(down)")
             case .thermal: labels.append("Thermal pressure \(thermal.full)")

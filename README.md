@@ -1,10 +1,10 @@
 # LidStats
 
-LidStats is a native macOS menu bar app for Apple Silicon MacBooks. It shows CPU, network, chip power, and thermal readings, and can keep a MacBook awake with the lid closed.
+LidStats is a native macOS menu bar app for Apple Silicon MacBooks. It shows CPU, system power, network, and thermal readings, and can keep a MacBook awake with the lid closed.
 
 ## Why I built it
 
-I wanted something like MenuMeters with the stats I actually look at: CPU usage, upload and download speeds, and chip power. I also use my laptop to watch my coding agents from afar. Every so often someone would close the lid without knowing I still needed the machine running. I built LidStats to solve both problems from one spot in the menu bar.
+I wanted something like MenuMeters with the stats I actually look at: CPU usage, upload and download speeds, and power draw. I also use my laptop to watch my coding agents from afar. Every so often someone would close the lid without knowing I still needed the machine running. I built LidStats to solve both problems from one spot in the menu bar.
 
 I still prefer leaving the lid open whenever practical because a MacBook doing sustained work can heat up more easily with the lid closed.
 
@@ -29,7 +29,7 @@ Run these commands from the project directory:
 open LidStats.app
 ```
 
-CPU, network, and thermal readings work without the power helper. To use closed-lid keep-awake, chip power, and lid activity history, install the helper separately:
+CPU, system power, network, and thermal readings work without the power helper. To use closed-lid keep-awake and lid activity history, install the helper separately:
 
 ```sh
 ./setup-helper.sh install --local-development
@@ -42,9 +42,9 @@ Quit and reopen LidStats after installing the helper if you want it to offer a s
 | Stat | What it shows |
 | --- | --- |
 | **CPU** | Total utilization and a vertical bar. |
-| **CHIP** | Estimated power used by the CPU, GPU, and Neural Engine in watts. It excludes the display, peripherals, and battery charging. During a brief sampling failure the last reading stays visible, with its age in the tooltip. |
+| **CHG / SYS** | Charger input and total system draw in watts, read from the battery gauge. Both numbers turn green when input exceeds system draw and red when system draw exceeds input. Red with the charger connected means the charger can’t keep up and the battery covers the difference. On battery, CHG reads 0 W. Hover for the charger rating and battery flow. |
 | **↑ / ↓** | Upload and download rates across active Wi-Fi and Ethernet interfaces. |
-| **HEAT** | The current macOS thermal pressure. Hover over the stats to read the full state name. |
+| **HEAT** | The current macOS thermal pressure. It appears only at Fair or higher and stays hidden while the state is OK. Hover over the stats to read the full state name. |
 
 | HEAT | macOS thermal state | What it means |
 | --- | --- | --- |
@@ -56,7 +56,7 @@ Quit and reopen LidStats after installing the helper if you want it to offer a s
 
 Thermal pressure describes the system’s response to heat. It doesn’t measure temperature or quantify the slowdown. [Apple’s thermal state documentation](https://developer.apple.com/documentation/foundation/processinfo/thermalstate-swift.enum)
 
-Open **Settings…** to show, hide, recolor, or reorder each stat. Adjacent network rates stack by default. Turn off **Stack upload and download** to display them side by side.
+Open **Settings…** to show, hide, recolor, or reorder each stat, and to pick the System Power colors for when CHG or SYS is higher. Adjacent network rates stack by default. Turn off **Stack upload and download** to display them side by side.
 
 ## Keep-awake sessions
 

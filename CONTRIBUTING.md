@@ -13,7 +13,6 @@ Use an Apple Silicon Mac with macOS 13 or later and Xcode or the Command Line To
 - `Sources/Wire.swift` defines the local socket protocol.
 - `Sources/Daemon.swift` handles helper startup and client authentication.
 - `Sources/Power.swift` manages keep-awake sessions and the recovery journal. `Sources/MacPower.swift` wraps macOS power settings. `Sources/PowerSafety.swift` contains the watchdog and retry policies.
-- `Sources/ChipPower.swift` samples and parses Apple Silicon power estimates.
 - `build.sh` builds and signs the bundle. `setup-helper.sh` installs, upgrades, and removes the helper.
 
 ## Verify changes

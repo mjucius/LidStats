@@ -15,6 +15,8 @@ final class MenuStatsSettings: NSObject {
     private var rows: [MenuStats.Metric: Row] = [:]
     private let controls = NSStackView()
     private let stackNetwork = NSButton(checkboxWithTitle: "Stack upload and download", target: nil, action: nil)
+    private var flowWells: [MenuStats.Flow: (well: NSColorWell, initialColor: NSColor)] = [:]
+    private var flowRow = NSStackView()
 
     init(stats: MenuStats, appearance: NSAppearance) {
         self.stats = stats
@@ -43,6 +45,19 @@ final class MenuStatsSettings: NSObject {
         }
         stackNetwork.state = stats.stackNetwork ? .on : .off
         controls.addArrangedSubview(stackNetwork)
+        var flowViews: [NSView] = [NSTextField(labelWithString: "System Power colors:")]
+        for (flow, title) in [(MenuStats.Flow.charging, "CHG higher"), (.draining, "SYS higher")] {
+            let initialColor = stats.color(for: flow, dark: dark)
+            let well = NSColorWell(style: .minimal)
+            well.color = initialColor
+            well.setAccessibilityLabel("System Power color when \(title)")
+            well.toolTip = "Color of CHG and SYS when \(title == "CHG higher" ? "charger input exceeds system draw" : "system draw exceeds charger input")."
+            flowViews += [NSTextField(labelWithString: title), well]
+            flowWells[flow] = (well, initialColor)
+        }
+        flowRow = NSStackView(views: flowViews)
+        flowRow.spacing = 6
+        controls.addArrangedSubview(flowRow)
         updateArrows()
     }
 
@@ -50,7 +65,7 @@ final class MenuStatsSettings: NSObject {
         let login = NSButton(checkboxWithTitle: "Start at Login", target: nil, action: nil)
         login.state = startsAtLogin ? .on : .off
         login.toolTip = "Open LidStats when you log in."
-        controls.setCustomSpacing(16, after: stackNetwork)
+        controls.setCustomSpacing(16, after: flowRow)
         controls.addArrangedSubview(login)
         let autoKeepAwake = NSButton(checkboxWithTitle: "Ask to Keep Awake on Launch", target: nil, action: nil)
         autoKeepAwake.state = (UserDefaults.standard.object(forKey: "keepAwakeOnLaunch") as? Bool ?? true) ? .on : .off
@@ -73,6 +88,7 @@ final class MenuStatsSettings: NSObject {
         defer { colorPanel.worksWhenModal = workedWhenModal }
         let response = prompt.runModal()
         for row in rows.values { row.color.deactivate() }
+        for entry in flowWells.values { entry.well.deactivate() }
         if response == .alertFirstButtonReturn {
             var hidden: Set<MenuStats.Metric> = []
             var colors: [MenuStats.Metric: NSColor] = [:]
@@ -80,11 +96,17 @@ final class MenuStatsSettings: NSObject {
                 if row.visible.state != .on { hidden.insert(metric) }
                 colors[metric] = row.color.color == row.initialColor ? stats.customColor(for: metric) : row.color.color
             }
-            stats.save(order: order, hidden: hidden, colors: colors, stackNetwork: stackNetwork.state == .on)
+            var flowColors: [MenuStats.Flow: NSColor] = [:]
+            for (flow, entry) in flowWells {
+                flowColors[flow] = entry.well.color == entry.initialColor ? stats.customColor(for: flow) : entry.well.color
+            }
+            stats.save(order: order, hidden: hidden, colors: colors, flowColors: flowColors,
+                       stackNetwork: stackNetwork.state == .on)
             UserDefaults.standard.set(autoKeepAwake.state == .on, forKey: "keepAwakeOnLaunch")
             return login.state == .on
         } else if response == .alertThirdButtonReturn {
-            stats.save(order: MenuStats.Metric.allCases, hidden: [], colors: [:], stackNetwork: true)
+            stats.save(order: MenuStats.Metric.allCases, hidden: MenuStats.defaultHidden, colors: [:], flowColors: [:],
+                       stackNetwork: true)
         }
         return nil
     }

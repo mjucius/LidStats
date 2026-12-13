@@ -173,7 +173,7 @@ final class LidStatsApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let active = status?.isActive == true
         if let button = item?.button {
             let uncertain = status == nil && lastKnownActive
-            stats.render(chipWatts: status?.chipWatts, chipSampleAge: status?.chipSampleAge, active: active, uncertain: uncertain, on: button)
+            stats.render(active: active, uncertain: uncertain, on: button)
             if uncertain {
                 button.toolTip = "Session status unknown. Your Mac may still be kept awake."
                 button.setAccessibilityLabel(button.toolTip)
@@ -199,7 +199,7 @@ final class LidStatsApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func refresh() {
         guard !busy, !checking else { return }
         checking = true
-        send(Request(action: .status, wantsChipPower: !stats.hidden.contains(.chip))) { result in
+        send(Request(action: .status)) { result in
             self.checking = false
             guard !self.busy else { return }
             let refreshed = try? result.get()
@@ -499,9 +499,7 @@ final class LidStatsApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         send(request) { result in
             self.busy = false
             do {
-                var status = try result.get()
-                status.chipWatts = self.status?.chipWatts
-                status.chipSampleAge = self.status?.chipSampleAge
+                let status = try result.get()
                 if request.action == .start || request.action == .stop || status.isActive {
                     self.uncertainStartUntil = nil
                 } else if let until = self.uncertainStartUntil, ProcessInfo.processInfo.systemUptime < until {

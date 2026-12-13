@@ -8,7 +8,7 @@ Include the LidStats version or commit, macOS version, whether the helper was in
 
 ## What the helper can do
 
-The optional power helper runs as root so it can change system sleep and energy settings with `pmset` and read chip power through `powermetrics`. The app communicates with the helper over a local Unix socket. The helper restricts connections to its original installing account. An upgrade preserves that account. In Developer ID mode it also checks the connecting app’s signing identity. Local-development mode relies on the account check, so another process under the same account can request helper actions.
+The optional power helper runs as root so it can change system sleep and energy settings with `pmset`. The app communicates with the helper over a local Unix socket. The helper restricts connections to its original installing account. An upgrade preserves that account. In Developer ID mode it also checks the connecting app’s signing identity. Local-development mode relies on the account check, so another process under the same account can request helper actions.
 
 The helper can keep the Mac awake after the app quits. Use **End Session** first if you want the Mac to return to normal sleep, and confirm that the helper has completed recovery before removing it.
 
