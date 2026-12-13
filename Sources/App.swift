@@ -155,6 +155,7 @@ final class LidStatsApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         menu.addItem(.separator())
+        command("About LidStats", #selector(showAbout))
         command("Settings…", #selector(showSettings), shortcut: ",")
         command("Quit LidStats", #selector(quit), shortcut: "q")
     }
@@ -224,7 +225,7 @@ final class LidStatsApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                   status.lidClosed == false,
                   status.pluggedIn || (status.batteryPercentage ?? 0) > (status.batteryCutoff ?? 100)
             else { return }
-            self.startIndefinitely()
+            self.run(Request(action: .start), launchOffer: true)
         }
     }
 
@@ -460,7 +461,24 @@ final class LidStatsApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private func confirmKeepAwake(hours: Int?) -> Bool {
+    @objc private func showAbout() {
+        let credits = NSMutableAttributedString(
+            string: "CPU, power, network, and thermal readings in the menu bar, with optional closed-lid keep-awake sessions.\n\n",
+            attributes: [.font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize),
+                         .foregroundColor: NSColor.secondaryLabelColor])
+        credits.append(NSAttributedString(string: "github.com/mjucius/LidStats", attributes: [
+            .font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize),
+            .link: URL(string: "https://github.com/mjucius/LidStats")!
+        ]))
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .center
+        credits.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: credits.length))
+        NSApp.activate(ignoringOtherApps: true)
+        // An empty version hides the duplicate build number next to the marketing version.
+        NSApp.orderFrontStandardAboutPanel(options: [.credits: credits, .version: ""])
+    }
+
+    private func confirmKeepAwake(hours: Int?, launchOffer: Bool = false) -> Bool {
         let prompt = NSAlert()
         prompt.alertStyle = .warning
         if let hours {
@@ -473,19 +491,27 @@ final class LidStatsApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         LidStats attempts to enable Low Power Mode when the lid closes and restore normal sleep if macOS reports critical heat. These safeguards don’t guarantee cooling, sleep, shutdown, or protection from damage. Damage from use outside Apple’s operating guidelines may be excluded from warranty coverage. Use at your own risk.
         """
-        prompt.addButton(withTitle: "Cancel").keyEquivalent = "\r"
+        prompt.addButton(withTitle: launchOffer ? "Not Now" : "Cancel").keyEquivalent = "\r"
         prompt.addButton(withTitle: "Start Session").keyEquivalent = ""
+        if launchOffer {
+            prompt.showsSuppressionButton = true
+            prompt.suppressionButton?.title = "Don’t ask when LidStats opens"
+        }
         NSApp.activate(ignoringOtherApps: true)
-        return prompt.runModal() == .alertSecondButtonReturn
+        let confirmed = prompt.runModal() == .alertSecondButtonReturn
+        if launchOffer, prompt.suppressionButton?.state == .on {
+            UserDefaults.standard.set(false, forKey: "keepAwakeOnLaunch")
+        }
+        return confirmed
     }
 
-    private func run(_ action: Request) {
+    private func run(_ action: Request, launchOffer: Bool = false) {
         var request = action
         guard !busy else { return }
         busy = true
         if request.action == .start || request.action == .stop { startOnLaunch = false }
         if request.action == .start {
-            guard confirmKeepAwake(hours: request.hours) else {
+            guard confirmKeepAwake(hours: request.hours, launchOffer: launchOffer) else {
                 busy = false
                 refresh()
                 return

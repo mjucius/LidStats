@@ -12,6 +12,7 @@ app="$stage/LidStats.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp Info.plist "$app/Contents/Info.plist"
 /usr/bin/install -m 0755 setup-helper.sh "$app/Contents/Resources/setup-helper.sh"
+/usr/bin/install -m 0644 Packaging/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
 if [[ -n "${LIDSTATS_VERSION:-}" ]]; then
     [[ "$LIDSTATS_VERSION" =~ '^[0-9]+\.[0-9]+\.[0-9]+$' ]] || { print -u2 'Use a version like 1.2.3.'; exit 2; }
     /usr/libexec/PlistBuddy -c "Set CFBundleShortVersionString $LIDSTATS_VERSION" "$app/Contents/Info.plist"

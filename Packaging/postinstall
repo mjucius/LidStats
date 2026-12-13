@@ -42,3 +42,9 @@ if [[ -n "$team_id" ]]; then
 else
     /bin/zsh ./setup-helper.sh --package-install "$expected_digest" --local-development
 fi
+
+# Open the app for the signed-in user. A failure here leaves the installation in place.
+console_uid=$(/usr/bin/stat -f '%u' /dev/console)
+if (( console_uid >= 501 )); then
+    /bin/launchctl asuser "$console_uid" /usr/bin/sudo -u "#$console_uid" /usr/bin/open "$app" || true
+fi
