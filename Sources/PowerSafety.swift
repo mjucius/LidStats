@@ -142,3 +142,39 @@ struct CutoffSleepRetry: Codable {
         return attemptsRemaining > 0 ? .pending : .failed
     }
 }
+
+
+struct ClosedLidMetrics {
+    private let closedAt: ContinuousClock.Instant
+    private let awakeAtClose: SuspendingClock.Instant
+    private var lastObservation: SuspendingClock.Instant
+    private var lowPowerEnabled: Bool
+    private var lowPowerTime: Duration = .zero
+
+    init(closedAt: ContinuousClock.Instant, awakeAt: SuspendingClock.Instant, lowPowerEnabled: Bool) {
+        self.closedAt = closedAt
+        awakeAtClose = awakeAt
+        lastObservation = awakeAt
+        self.lowPowerEnabled = lowPowerEnabled
+    }
+
+    mutating func observe(at now: SuspendingClock.Instant, lowPowerEnabled: Bool) {
+        if self.lowPowerEnabled { lowPowerTime += lastObservation.duration(to: now) }
+        lastObservation = now
+        self.lowPowerEnabled = lowPowerEnabled
+    }
+
+    mutating func summarize(into activity: inout LidActivity, reopenedAt: ContinuousClock.Instant,
+                            awakeAt: SuspendingClock.Instant) {
+        observe(at: awakeAt, lowPowerEnabled: lowPowerEnabled)
+        let elapsed = closedAt.duration(to: reopenedAt)
+        activity.closedDuration = Self.seconds(elapsed)
+        activity.lowPowerDuration = Self.seconds(lowPowerTime)
+        activity.detectedSleep = elapsed - awakeAtClose.duration(to: awakeAt) > .seconds(2)
+    }
+
+    private static func seconds(_ duration: Duration) -> TimeInterval {
+        let parts = duration.components
+        return Double(parts.seconds) + Double(parts.attoseconds) / 1e18
+    }
+}

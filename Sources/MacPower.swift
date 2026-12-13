@@ -106,7 +106,7 @@ enum MacPower {
     }
 
     static func runPowerCommand(executable: URL, arguments: [String],
-                                cancelled: () -> Bool = { false }) throws -> String {
+                                timeout: DispatchTimeInterval = .seconds(2), cancelled: () -> Bool = { false }) throws -> String {
         guard !cancelled() else { throw LidStatsError("Power command interrupted.") }
         let process = Process()
         let pipe = Pipe()
@@ -129,7 +129,7 @@ enum MacPower {
             }
         }
         try pipe.fileHandleForWriting.close()
-        let deadline = DispatchTime.now() + .seconds(2)
+        let deadline = DispatchTime.now() + timeout
         var data = Data()
         var buffer = [UInt8](repeating: 0, count: 4096)
         func drainOutput() throws {

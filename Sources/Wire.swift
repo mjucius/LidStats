@@ -5,7 +5,7 @@ let label = "com.lidshift.power"
 let socketPath = "/var/run/\(label).sock"
 let defaultBatteryCutoff = 10
 let lidHistoryLimit = 12
-let powerHelperProtocolRevision = 1
+let powerHelperProtocolRevision = 2
 
 struct Request: Codable {
     enum Action: String, Codable { case status, start, stop, setBatteryCutoff, repairSleep }
@@ -26,6 +26,10 @@ struct LidActivity: Codable, Equatable {
     var interruption: String? = nil
     var detectedSleep: Bool? = nil
     var displaySleepFailed: Bool? = nil
+    var closedDuration: TimeInterval? = nil
+    var lowPowerDuration: TimeInterval? = nil
+
+    var endedOnReopen: Bool { reopenedAt != nil && reopenedAt == sessionEndedAt }
 
     var isOpenInterval: Bool { reopenedAt == nil && interruption == nil }
 }
@@ -43,6 +47,7 @@ struct Status: Codable {
     var sessionActive: Bool? = nil
     var lidHistory: [LidActivity]? = nil
     var chipWatts: Double? = nil
+    var chipSampleAge: Int? = nil
     var supportsChipPower: Bool? = nil
     var recoveryRequired: Bool? = nil
     var supportsSafetyWatch: Bool? = nil

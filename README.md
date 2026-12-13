@@ -42,7 +42,7 @@ Quit and reopen LidStats after installing the helper if you want it to offer a s
 | Stat | What it shows |
 | --- | --- |
 | **CPU** | Total utilization and a vertical bar. |
-| **CHIP** | Estimated power used by the CPU, GPU, and Neural Engine in watts. It excludes the display, peripherals, and battery charging. |
+| **CHIP** | Estimated power used by the CPU, GPU, and Neural Engine in watts. It excludes the display, peripherals, and battery charging. During a brief sampling failure the last reading stays visible, with its age in the tooltip. |
 | **↑ / ↓** | Upload and download rates across active Wi-Fi and Ethernet interfaces. |
 | **HEAT** | The current macOS thermal pressure. Hover over the stats to read the full state name. |
 
@@ -62,9 +62,9 @@ Open **Settings…** to show, hide, recolor, or reorder each stat. Adjacent netw
 
 - Every session requires confirmation. With **Ask to Keep Awake on Launch** enabled, LidStats offers an indefinite session when the current helper is ready, the lid is open, and the Mac is plugged in or above the battery cutoff. To start manually, choose **Keep Awake** or **Start With Timer**, then confirm **Start Session**.
 - A slow rainbow gradient travels around the stats while a session is active. The moving highlight thickens the outline as it passes. The gradient stays still when macOS Reduce Motion is enabled. A dashed outline means LidStats can’t confirm the session state. If you hide all stats, a filled bolt indicates an active session. Choose **End Session** to restore normal sleep. The helper can keep a session running after you quit the menu bar app.
-- After the lid closes, LidStats requests display sleep and switches the active energy profile to Low Power Mode when supported. It attempts to restore the previous profile when you reopen the lid.
+- After the lid closes, LidStats requests display sleep and switches the active energy profile to Low Power Mode when supported. Reopening the lid ends the session and attempts to restore the previous power settings. LidStats shows a recap with the time closed, estimated Low Power Mode time, available battery readings, and detected sleep. Use **Done** to dismiss it or **Start New Session** to open the usual safety confirmation.
 - A session also ends on timer expiry, macOS reporting critical heat, or the battery reaching its cutoff while unplugged. The cutoff defaults to 10% and is adjustable from 5% to 100%. At the cutoff, LidStats restores normal sleep and asks macOS to sleep immediately if the lid is closed. On restart, the helper attempts to restore settings from the previous session.
-- **Activity History…** shows up to 12 recent lid closures during sessions. It includes observed close and reopen times, available battery readings, interruptions, and display-sleep failures. Its system sleep check covers the interval between the recorded lid observations.
+- **Activity History…** shows up to 12 recent lid closures during sessions. It includes observed close and reopen times, available battery readings, measured Low Power Mode time, interruptions, and display-sleep failures. Low Power Mode time is estimated from periodic readings while the Mac is awake. Its system sleep check covers the interval between the recorded lid observations.
 
 **Start at Login** and **Ask to Keep Awake on Launch** are separate under **Settings…**. You can launch the menu bar stats at login without a session prompt.
 

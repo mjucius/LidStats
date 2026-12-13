@@ -75,8 +75,10 @@ enum Daemon {
                             return status
                         }
                         status.supportsChipPower = true
-                        if request.action == .status, request.wantsChipPower == true, status.lidClosed == false {
-                            status.chipWatts = chipPower.latestAndRefresh()
+                        if request.action == .status, request.wantsChipPower == true, status.lidClosed == false,
+                           let reading = chipPower.latestAndRefresh() {
+                            status.chipWatts = reading.watts
+                            status.chipSampleAge = reading.age
                         }
                         return status
                     }

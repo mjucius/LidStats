@@ -187,7 +187,7 @@ final class MenuStats {
         return String(format: "%.0f %@", unit == "GB/s" ? value : min(999, value.rounded()), unit)
     }
 
-    func render(chipWatts: Double?, active: Bool, uncertain: Bool = false,
+    func render(chipWatts: Double?, chipSampleAge: Int? = nil, active: Bool, uncertain: Bool = false,
                 thermalState: ProcessInfo.ThermalState = ProcessInfo.processInfo.thermalState,
                 on button: NSStatusBarButton) {
         let thermal: (display: String, full: String)
@@ -333,7 +333,12 @@ final class MenuStats {
         for metric in order where !hidden.contains(metric) {
             switch metric {
             case .cpu: labels.append("CPU \(cpuValue)")
-            case .chip: labels.append("Chip power \(chipWatts == nil ? "unavailable" : power)")
+            case .chip:
+                var chipLabel = "Chip power \(chipWatts == nil ? "unavailable" : power)"
+                if let chipSampleAge, chipWatts != nil, chipSampleAge >= 5 {
+                    chipLabel += " (sampled \(chipSampleAge)s ago)"
+                }
+                labels.append(chipLabel)
             case .upload: labels.append("Upload \(up)")
             case .download: labels.append("Download \(down)")
             case .thermal: labels.append("Thermal pressure \(thermal.full)")

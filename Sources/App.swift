@@ -173,7 +173,7 @@ final class LidStatsApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let active = status?.isActive == true
         if let button = item?.button {
             let uncertain = status == nil && lastKnownActive
-            stats.render(chipWatts: status?.chipWatts, active: active, uncertain: uncertain, on: button)
+            stats.render(chipWatts: status?.chipWatts, chipSampleAge: status?.chipSampleAge, active: active, uncertain: uncertain, on: button)
             if uncertain {
                 button.toolTip = "Session status unknown. Your Mac may still be kept awake."
                 button.setAccessibilityLabel(button.toolTip)
@@ -210,6 +210,7 @@ final class LidStatsApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.uncertainStartUntil = nil
             self.status = refreshed
             self.updateIcon()
+            if let refreshed, self.showReopenRecapIfNeeded(refreshed) { return }
             guard self.startOnLaunch else { return }
             guard ContinuousClock.now < self.launchStartDeadline,
                   UserDefaults.standard.object(forKey: "keepAwakeOnLaunch") as? Bool ?? true else {
@@ -254,15 +255,75 @@ final class LidStatsApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func startIndefinitely() { run(Request(action: .start)) }
     @objc private func endSession() { run(Request(action: .stop)) }
 
-    private func historySummary(_ activity: LidActivity, prefix: String = "Lid close") -> String {
-        if activity.isOpenInterval { return "Lid closed · Keep-awake session active" }
-        guard let reopened = activity.reopenedAt else { return "\(prefix) · Session interrupted" }
-        let elapsed = max(0, reopened.timeIntervalSince(activity.closedAt))
+    private func showReopenRecapIfNeeded(_ status: Status) -> Bool {
+        guard !status.isActive, status.lidClosed == false,
+              let activity = status.lidHistory?.first, activity.endedOnReopen,
+              let reopenedAt = activity.reopenedAt else { return false }
+        let recapKey = "lastShownLidReopenRecap"
+        let defaults = UserDefaults.standard
+        if let lastShown = defaults.object(forKey: recapKey) as? Date, reopenedAt <= lastShown { return false }
+        // Wait for recovery to settle before offering a new session.
+        startOnLaunch = false
+        guard !status.recovering else { return true }
+        defaults.set(reopenedAt, forKey: recapKey)
+
+        let elapsed = activity.closedDuration ?? reopenedAt.timeIntervalSince(activity.closedAt)
+        var details = ["Lid closed for \(formattedDuration(elapsed))."]
+        if let lowPower = activity.lowPowerDuration {
+            details.append("Low Power Mode observed for \(formattedDuration(lowPower)).")
+        }
+        if let start = activity.batteryAtClose, let end = activity.batteryAtReopen {
+            details.append("Battery \(start)% → \(end)%.")
+        }
+        if let detectedSleep = activity.detectedSleep {
+            details.append(detectedSleep ? "System sleep was detected during the observed interval."
+                : "No system sleep was detected during the observed interval.")
+        }
+        if activity.displaySleepFailed == true { details.append("LidStats couldn’t put the display to sleep.") }
+
+        let prompt = NSAlert()
+        prompt.messageText = "Keep-awake session ended"
+        prompt.informativeText = details.joined(separator: "\n")
+        if let lowPower = activity.lowPowerDuration, elapsed > 0 {
+            let share = min(1, max(0, lowPower / elapsed))
+            let bar = NSProgressIndicator(frame: NSRect(x: 0, y: 0, width: 240, height: 12))
+            bar.isIndeterminate = false
+            bar.maxValue = 1
+            bar.doubleValue = share
+            bar.setAccessibilityLabel("Low Power Mode for \(Int((share * 100).rounded())) percent of the lid-closed interval")
+            let caption = NSTextField(labelWithString: "Low Power Mode share of the lid-closed interval")
+            caption.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+            caption.textColor = .secondaryLabelColor
+            let chart = NSStackView(views: [bar, caption])
+            chart.orientation = .vertical
+            chart.alignment = .leading
+            chart.spacing = 4
+            bar.widthAnchor.constraint(equalToConstant: 240).isActive = true
+            chart.frame.size = chart.fittingSize
+            prompt.accessoryView = chart
+        }
+        prompt.addButton(withTitle: "Done")
+        let canRestart = status.hasCurrentPowerHelper && status.recoveryRequired == false &&
+            (status.pluggedIn || (status.batteryPercentage ?? 0) > (status.batteryCutoff ?? 100))
+        if canRestart { prompt.addButton(withTitle: "Start New Session") }
+        NSApp.activate(ignoringOtherApps: true)
+        let response = prompt.runModal()
+        if canRestart && response == .alertSecondButtonReturn { startIndefinitely() }
+        return true
+    }
+
+    private func formattedDuration(_ seconds: TimeInterval) -> String {
         let formatter = DateComponentsFormatter()
         formatter.allowedUnits = [.hour, .minute, .second]
         formatter.maximumUnitCount = 2
         formatter.unitsStyle = .abbreviated
-        let duration = formatter.string(from: elapsed) ?? "0s"
+        return formatter.string(from: max(0, seconds)) ?? "0s"
+    }
+
+    private func historySummary(_ activity: LidActivity, prefix: String = "Lid close") -> String {
+        if activity.isOpenInterval { return "Lid closed · Keep-awake session active" }
+        guard let reopened = activity.reopenedAt else { return "\(prefix) · Session interrupted" }
+        let duration = formattedDuration(activity.closedDuration ?? reopened.timeIntervalSince(activity.closedAt))
         var summary = "\(prefix) · \(duration)"
         if let start = activity.batteryAtClose, let end = activity.batteryAtReopen {
             summary += " · Battery \(start)% → \(end)%"
@@ -322,6 +383,9 @@ final class LidStatsApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 if let reopened = activity.reopenedAt {
                     event("Reopened", reopened, battery: activity.batteryAtReopen)
                     if activity.detectedSleep == false { append("No system sleep detected between the recorded lid observations.") }
+                }
+                if let lowPower = activity.lowPowerDuration {
+                    append("Low Power Mode observed for \(formattedDuration(lowPower)).")
                 }
                 if activity.displaySleepFailed == true {
                     append("LidStats couldn’t put the display to sleep after three attempts.")
@@ -437,6 +501,7 @@ final class LidStatsApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             do {
                 var status = try result.get()
                 status.chipWatts = self.status?.chipWatts
+                status.chipSampleAge = self.status?.chipSampleAge
                 if request.action == .start || request.action == .stop || status.isActive {
                     self.uncertainStartUntil = nil
                 } else if let until = self.uncertainStartUntil, ProcessInfo.processInfo.systemUptime < until {

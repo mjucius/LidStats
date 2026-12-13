@@ -33,7 +33,7 @@ final class Sessions {
     private var cutoffFile: URL { directory.appendingPathComponent("battery-cutoff") }
     private var historyFile: URL { directory.appendingPathComponent("lid-history.json") }
     private var lidHistory: [LidActivity] = []
-    private var closedClocks: (continuous: ContinuousClock.Instant, suspending: SuspendingClock.Instant)?
+    private var closedMetrics: ClosedLidMetrics?
     private let log = Logger(subsystem: label, category: "session")
     private var sessionActive = false
     private var lastStopUptime: TimeInterval?
@@ -42,7 +42,6 @@ final class Sessions {
     private var recovery: Recovery?
     private var recoveryRequired = false
     private var recoveryWarning: String?
-    private var trackedLid: Bool?
     private var trackedSource: MacPower.Source?
     private var revisitingProfiles: Set<MacPower.Source> = []
     private var profilesLeftAlone: Set<MacPower.Source> = []
@@ -184,7 +183,6 @@ final class Sessions {
             }
             sessionActive = true
             nextSleepCheck = .now.advanced(by: .seconds(5))
-            trackedLid = false
             message = "Session active"
             log.notice("Session started")
             _ = safety.poll()
@@ -246,19 +244,28 @@ final class Sessions {
         }
         guard let closed = lidClosed else { return }
         let power = MacPower.reading
-        if closed != displayLidClosed {
-            recordLidTransition(closed, battery: power.batteryPercentage)
+        if !closed && displayLidClosed {
+            recordReopen(battery: power.batteryPercentage)
+            finish("Session ended when the lid reopened.")
+            return
+        }
+        guard closed else { return }
+        if !displayLidClosed {
+            lidHistory.insert(LidActivity(closedAt: .now, batteryAtClose: power.batteryPercentage), at: 0)
+            if lidHistory.count > lidHistoryLimit { lidHistory.removeLast() }
+            closedMetrics = ClosedLidMetrics(closedAt: now, awakeAt: .now, lowPowerEnabled: ProcessInfo.processInfo.isLowPowerModeEnabled)
+            saveHistory()
         }
         updateDisplaySleep(lidClosed: closed, now: now)
         if safety.stop != nil {
             enforceSafety()
             return
         }
-        guard let source = power.source else { return }
-        if closed != trackedLid || (closed && source != trackedSource) ||
-            (modeRetryAt.map { ContinuousClock.now >= $0 } ?? false) {
-            updateForLid(closed, source: source)
+        if let source = power.source,
+           source != trackedSource || (modeRetryAt.map { ContinuousClock.now >= $0 } ?? false) {
+            updateEnergyMode(source: source)
         }
+        closedMetrics?.observe(at: .now, lowPowerEnabled: ProcessInfo.processInfo.isLowPowerModeEnabled)
     }
 
     private func updateDisplaySleep(lidClosed: Bool, now: ContinuousClock.Instant) {
@@ -284,22 +291,13 @@ final class Sessions {
         }
     }
 
-    private func recordLidTransition(_ closed: Bool, battery: Int?) {
-        if closed {
-            lidHistory.insert(LidActivity(closedAt: .now, batteryAtClose: battery), at: 0)
-            if lidHistory.count > lidHistoryLimit { lidHistory.removeLast() }
-            closedClocks = (.now, .now)
-        } else {
-            guard lidHistory.first?.isOpenInterval == true else { return }
-            lidHistory[0].reopenedAt = .now
-            lidHistory[0].batteryAtReopen = battery
-            if let closedClocks {
-                let elapsed = closedClocks.continuous.duration(to: .now)
-                let awake = closedClocks.suspending.duration(to: .now)
-                lidHistory[0].detectedSleep = elapsed - awake > .seconds(2)
-            }
-            closedClocks = nil
-        }
+    private func recordReopen(battery: Int?) {
+        guard lidHistory.first?.isOpenInterval == true else { return }
+        let reopenedAt = Date.now
+        lidHistory[0].reopenedAt = reopenedAt
+        lidHistory[0].sessionEndedAt = reopenedAt
+        lidHistory[0].batteryAtReopen = battery
+        closedMetrics?.summarize(into: &lidHistory[0], reopenedAt: .now, awakeAt: .now)
         saveHistory()
     }
 
@@ -352,9 +350,8 @@ final class Sessions {
         log.error("Immediate sleep after the battery cutoff failed.")
     }
 
-    private func updateForLid(_ closed: Bool, source: MacPower.Source) {
-        let sourceChanged = trackedLid == true && trackedSource != source
-        trackedLid = closed
+    private func updateEnergyMode(source: MacPower.Source) {
+        let sourceChanged = trackedSource != nil && trackedSource != source
         trackedSource = source
         guard var entry = recovery else { return }
         let deadline = ContinuousClock.now.advanced(by: .seconds(2))
@@ -362,50 +359,41 @@ final class Sessions {
         modeRetryAt = nil
 
         do {
-            if closed {
-                let savedMode = entry[source]
-                if profilesLeftAlone.contains(source) {
+            let savedMode = entry[source]
+            if profilesLeftAlone.contains(source) {
+                message = "Session active. Keeping your chosen energy mode."
+                return
+            }
+            if let mode = savedMode {
+                if sourceChanged { revisitingProfiles.insert(source) }
+                guard let current = try MacPower.mode(for: source, cancelled: cancelled),
+                      current.key == mode.key else {
+                    throw LidStatsError("Couldn’t verify the current energy mode.")
+                }
+                let revisiting = revisitingProfiles.remove(source) != nil
+                if current.value != 1 && (revisiting || current.value != mode.value) {
+                    profilesLeftAlone.insert(source)
+                    entry[source] = nil
+                    recovery = entry
+                    try save(entry)
                     message = "Session active. Keeping your chosen energy mode."
                     return
                 }
-                if let mode = savedMode {
-                    if sourceChanged { revisitingProfiles.insert(source) }
-                    guard let current = try MacPower.mode(for: source, cancelled: cancelled),
-                          current.key == mode.key else {
-                        throw LidStatsError("Couldn’t verify the current energy mode.")
-                    }
-                    let revisiting = revisitingProfiles.remove(source) != nil
-                    if current.value != 1 && (revisiting || current.value != mode.value) {
-                        profilesLeftAlone.insert(source)
-                        entry[source] = nil
-                        recovery = entry
-                        try save(entry)
-                        message = "Session active. Keeping your chosen energy mode."
-                        return
-                    }
-                    if current.value != 1 { try mode.apply(1, to: source, cancelled: cancelled) }
-                } else if let mode = try MacPower.mode(for: source, cancelled: cancelled) {
-                    if mode.value != 1 {
-                        entry[source] = mode
-                        try save(entry)
-                        try mode.apply(1, to: source, cancelled: cancelled)
-                    }
-                } else if !ProcessInfo.processInfo.isLowPowerModeEnabled {
-                    throw LidStatsError("macOS did not report the active energy profile.")
+                if current.value != 1 { try mode.apply(1, to: source, cancelled: cancelled) }
+            } else if let mode = try MacPower.mode(for: source, cancelled: cancelled) {
+                if mode.value != 1 {
+                    entry[source] = mode
+                    try save(entry)
+                    try mode.apply(1, to: source, cancelled: cancelled)
                 }
-                log.notice("Low Power Mode requested for \(source.rawValue, privacy: .public).")
-            } else {
-                let errors = restoreModes(&entry, cancelled: cancelled)
-                recovery = entry
-                try save(entry)
-                if let error = errors.first { throw LidStatsError(error) }
-                log.notice("Lid opened. Power modes restored.")
+            } else if !ProcessInfo.processInfo.isLowPowerModeEnabled {
+                throw LidStatsError("macOS did not report the active energy profile.")
             }
+            log.notice("Low Power Mode requested for \(source.rawValue, privacy: .public).")
             message = "Session active"
         } catch {
             modeRetryAt = .now.advanced(by: .seconds(5))
-            message = closed ? "Session active. Couldn’t enable Low Power Mode."
-                : "Session active. Power mode restore pending."
+            message = "Session active. Couldn’t enable Low Power Mode."
             log.error("\(error.localizedDescription, privacy: .public)")
         }
     }
@@ -424,11 +412,10 @@ final class Sessions {
             lidHistory[0].interruption = reason
             saveHistory()
         }
-        closedClocks = nil
+        closedMetrics = nil
         sessionActive = false
         deadline = nil
         expiresAt = nil
-        trackedLid = nil
         trackedSource = nil
         profilesLeftAlone.removeAll()
         revisitingProfiles.removeAll()
