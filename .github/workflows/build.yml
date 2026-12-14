@@ -11,14 +11,13 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
       - name: Build app and unsigned test installer
         run: |
-          test "$(uname -m)" = arm64
           for script in build.sh package.sh setup-helper.sh Packaging/preinstall Packaging/postinstall; do
             /bin/zsh -n "$script"
           done

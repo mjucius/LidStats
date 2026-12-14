@@ -31,7 +31,7 @@ jobs:
 
   release:
     needs: validate-tag
-    runs-on: macos-15
+    runs-on: macos-15-intel
     environment: release
     permissions:
       contents: write
@@ -46,7 +46,6 @@ jobs:
       - name: Validate release inputs
         shell: bash
         run: |
-          test "$(uname -m)" = arm64
           [[ "$LIDSTATS_TEAM_ID" =~ ^[A-Z0-9]{10}$ ]]
           [[ "$LIDSTATS_SIGN_IDENTITY" == 'Developer ID Application: '* ]]
           [[ "$LIDSTATS_INSTALLER_IDENTITY" == 'Developer ID Installer: '* ]]

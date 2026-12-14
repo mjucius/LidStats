@@ -2,8 +2,8 @@
 set -euo pipefail
 cd -- "${0:A:h}"
 
-architecture="$(/usr/bin/uname -m)"
-target="$architecture-apple-macosx13.0"
+# Always build for Apple Silicon, even on an Intel build machine.
+target="arm64-apple-macosx13.0"
 mkdir -p .build
 stage="$(/usr/bin/mktemp -d "$PWD/.build/output.XXXXXXXX")"
 trap '/bin/rm -rf -- "$stage"' EXIT
@@ -20,6 +20,9 @@ if [[ -n "${LIDSTATS_VERSION:-}" ]]; then
 fi
 /usr/bin/xcrun swiftc -O -module-cache-path "$PWD/.build/ModuleCache" -target "$target" Sources/Wire.swift Sources/SMC.swift Sources/MenuStats.swift Sources/MenuStatsSettings.swift Sources/StatsHover.swift Sources/App.swift -o "$app/Contents/MacOS/LidStats"
 /usr/bin/xcrun swiftc -O -module-cache-path "$PWD/.build/ModuleCache" -target "$target" Sources/Wire.swift Sources/SMC.swift Sources/Fans.swift Sources/MacPower.swift Sources/PowerSafety.swift Sources/Power.swift Sources/Daemon.swift -o "$app/Contents/Resources/lidshift-power"
+for binary in "$app/Contents/MacOS/LidStats" "$app/Contents/Resources/lidshift-power"; do
+    [[ "$(/usr/bin/lipo -archs "$binary")" == arm64 ]] || { print -u2 "$binary is not an Apple Silicon binary."; exit 1; }
+done
 identity="${LIDSTATS_SIGN_IDENTITY:--}"
 sign_options=()
 if [[ "$identity" != - ]]; then
