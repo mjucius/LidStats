@@ -14,6 +14,13 @@ final class MenuStats {
     private var upload: Double?
     private var download: Double?
     private var power: PowerReading?
+    private var memoryPressure: MemoryPressure?
+    private let smc = SMC()
+
+    /// The kernel's memory pressure level, as Activity Monitor's pressure graph reports it.
+    enum MemoryPressure: Int32 {
+        case normal = 1, warning = 2, critical = 4
+    }
 
     /// Power flow reported by the battery gauge. Watts; battery is positive while charging.
     struct PowerReading {
@@ -50,10 +57,12 @@ final class MenuStats {
         case upload = "Upload"
         case download = "Download"
         case thermal = "Thermal"
+        case memory = "Memory"
 
         var title: String {
             switch self {
             case .power: return "System Power"
+            case .memory: return "Memory Pressure"
             default: return rawValue
             }
         }
@@ -129,7 +138,7 @@ final class MenuStats {
     func color(for metric: Metric, dark: Bool) -> NSColor {
         if let color = customColors[metric] { return color }
         switch metric {
-        case .cpu, .power, .thermal: return dark ? .white : .black
+        case .cpu, .power, .thermal, .memory: return dark ? .white : .black
         case .upload: return NSColor(srgbRed: dark ? 1 : 0.65, green: dark ? 0.69 : 0.27, blue: 0.16, alpha: 1)
         case .download: return NSColor(srgbRed: dark ? 0.42 : 0, green: dark ? 0.78 : 0.33, blue: dark ? 1 : 0.66, alpha: 1)
         }
@@ -138,7 +147,8 @@ final class MenuStats {
     func customColor(for metric: Metric) -> NSColor? { customColors[metric] }
 
     func sample() {
-        power = hidden.contains(.power) ? nil : Self.powerReading()
+        power = hidden.contains(.power) ? nil : powerReading()
+        memoryPressure = hidden.contains(.memory) ? nil : Self.memoryPressureLevel()
 
         cpu = nil
         if !hidden.contains(.cpu), let ticks = cpuTicks() {
@@ -226,7 +236,26 @@ final class MenuStats {
         }
     }
 
-    private static func powerReading() -> PowerReading? {
+    private static func memoryPressureLevel() -> MemoryPressure? {
+        var level: Int32 = 0
+        var size = MemoryLayout<Int32>.size
+        guard sysctlbyname("kern.memorystatus_vm_pressure_level", &level, &size, nil, 0) == 0 else { return nil }
+        return MemoryPressure(rawValue: level)
+    }
+
+    private func powerReading() -> PowerReading? {
+        guard var reading = Self.gaugeReading() else { return nil }
+        // The gauge republishes its telemetry only every 20 seconds or more. The SMC sensors update
+        // about once a second, so prefer them and keep the gauge values as a fallback.
+        if reading.external, let input = smc.float("PDTR") { reading.input = Double(input) }
+        if let load = smc.float("PSTR") { reading.load = Double(load) }
+        if let milliamps = smc.int16("B0AC"), let millivolts = smc.uint16("B0AV"), millivolts > 0 {
+            reading.battery = Double(millivolts) * Double(milliamps) / 1_000_000
+        }
+        return reading
+    }
+
+    private static func gaugeReading() -> PowerReading? {
         let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSmartBattery"))
         guard service != IO_OBJECT_NULL else { return nil }
         defer { IOObjectRelease(service) }
@@ -285,6 +314,13 @@ final class MenuStats {
         case .critical: thermal = ("Crit", "Critical")
         @unknown default: thermal = ("—", "Unknown")
         }
+        let memory: (display: String, full: String)
+        switch memoryPressure {
+        case .normal: memory = ("OK", "Normal")
+        case .warning: memory = ("Warn", "Warning")
+        case .critical: memory = ("Crit", "Critical")
+        case nil: memory = ("—", "Unknown")
+        }
         let cpuValue = cpu.map { "\($0)%" } ?? "—"
         let up = rate(upload)
         let down = rate(download)
@@ -307,8 +343,10 @@ final class MenuStats {
         let fraction = CGFloat(cpu ?? 0) / 100
         let pixel = 1 / (button.window?.backingScaleFactor ?? 1)
         var groups: [[Metric]] = []
-        // Thermal pressure only takes menu bar space once macOS reports Fair or higher.
-        for metric in order where !hidden.contains(metric) && !(metric == .thermal && thermalState == .nominal) {
+        // Thermal and memory pressure only take menu bar space while macOS reports pressure.
+        let memoryUnderPressure = memoryPressure == .warning || memoryPressure == .critical
+        for metric in order where !hidden.contains(metric) && !(metric == .thermal && thermalState == .nominal)
+            && !(metric == .memory && !memoryUnderPressure) {
             if stackNetwork, metric.isNetwork, groups.last?.first?.isNetwork == true {
                 groups[groups.count - 1].append(metric)
             } else {
@@ -356,6 +394,12 @@ final class MenuStats {
                                            boldValue: text.split(separator: " ", maxSplits: 1).first)
                         lines.append((styled(label, size: 8, color: color), 0, y))
                         lines.append((value, labelWidth + valueWidth - value.size().width, y))
+                    }
+                case .memory:
+                    lines.append((styled("MEM", size: 8, color: color), 0, 11))
+                    lines.append((styled(memory.display, size: 9, color: color), 0, 1))
+                    for stage in ["Warn", "Crit"] {
+                        reservedWidth = max(reservedWidth, styled(stage, size: 9, color: color).size().width)
                     }
                 case .thermal:
                     lines.append((styled("HEAT", size: 8, color: color), 0, 11))
@@ -458,6 +502,7 @@ final class MenuStats {
             case .upload: labels.append("Upload \(up)")
             case .download: labels.append("Download \(down)")
             case .thermal: labels.append("Thermal pressure \(thermal.full)")
+            case .memory: labels.append("Memory pressure \(memory.full)")
             }
         }
         let label = labels.joined(separator: ", ")
@@ -466,6 +511,95 @@ final class MenuStats {
     }
 }
 
+
+/// Read-only access to the System Management Controller's sensor keys.
+private final class SMC {
+    // Mirrors the kernel's SMCKeyData_t. Fields are flattened so Swift lays them out as C does.
+    private struct KeyData {
+        var key: UInt32 = 0
+        var version: (UInt8, UInt8, UInt8, UInt8, UInt16) = (0, 0, 0, 0, 0)
+        var limits: (UInt16, UInt16, UInt32, UInt32, UInt32) = (0, 0, 0, 0, 0)
+        var dataSize: UInt32 = 0
+        var dataType: UInt32 = 0
+        var dataAttributes: UInt8 = 0
+        var padding: (UInt8, UInt8, UInt8) = (0, 0, 0)
+        var result: UInt8 = 0
+        var status: UInt8 = 0
+        var command: UInt8 = 0
+        var data32: UInt32 = 0
+        var bytes: (UInt64, UInt64, UInt64, UInt64) = (0, 0, 0, 0)
+    }
+
+    private var connection: io_connect_t = IO_OBJECT_NULL
+    private var keyInfo: [UInt32: (size: UInt32, type: UInt32)] = [:]
+    private var failed = false
+
+    deinit {
+        if connection != IO_OBJECT_NULL { IOServiceClose(connection) }
+    }
+
+    func float(_ key: String) -> Float? {
+        guard let bytes = read(key, type: "flt "), bytes.count == 4 else { return nil }
+        return bytes.withUnsafeBytes { $0.loadUnaligned(as: Float.self) }.nonFiniteNil
+    }
+
+    func int16(_ key: String) -> Int16? {
+        guard let bytes = read(key, type: "si16"), bytes.count == 2 else { return nil }
+        return Int16(littleEndian: bytes.withUnsafeBytes { $0.loadUnaligned(as: Int16.self) })
+    }
+
+    func uint16(_ key: String) -> UInt16? {
+        guard let bytes = read(key, type: "ui16"), bytes.count == 2 else { return nil }
+        return UInt16(littleEndian: bytes.withUnsafeBytes { $0.loadUnaligned(as: UInt16.self) })
+    }
+
+    private static func code(_ text: String) -> UInt32 { text.utf8.reduce(0) { $0 << 8 | UInt32($1) } }
+
+    private func open() -> Bool {
+        if connection != IO_OBJECT_NULL { return true }
+        guard !failed else { return false }
+        let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSMC"))
+        guard service != IO_OBJECT_NULL else { failed = true; return false }
+        defer { IOObjectRelease(service) }
+        guard IOServiceOpen(service, mach_task_self_, 0, &connection) == KERN_SUCCESS else {
+            connection = IO_OBJECT_NULL
+            failed = true
+            return false
+        }
+        return true
+    }
+
+    private func call(_ input: KeyData) -> KeyData? {
+        var input = input
+        var output = KeyData()
+        var size = MemoryLayout<KeyData>.size
+        let result = IOConnectCallStructMethod(connection, 2, &input, MemoryLayout<KeyData>.size, &output, &size)
+        return result == KERN_SUCCESS && output.result == 0 ? output : nil
+    }
+
+    private func read(_ name: String, type: String) -> [UInt8]? {
+        guard open() else { return nil }
+        let key = Self.code(name)
+        if keyInfo[key] == nil {
+            var request = KeyData()
+            request.key = key
+            request.command = 9 // Read key info.
+            guard let info = call(request) else { return nil }
+            keyInfo[key] = (info.dataSize, info.dataType)
+        }
+        guard let info = keyInfo[key], info.type == Self.code(type), info.size <= 32 else { return nil }
+        var request = KeyData()
+        request.key = key
+        request.dataSize = info.size
+        request.command = 5 // Read bytes.
+        guard let output = call(request) else { return nil }
+        return withUnsafeBytes(of: output.bytes) { Array($0.prefix(Int(info.size))) }
+    }
+}
+
+private extension Float {
+    var nonFiniteNil: Float? { isFinite ? self : nil }
+}
 
 private struct SessionRing {
     let size: NSSize

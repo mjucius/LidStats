@@ -1,6 +1,6 @@
 # LidStats
 
-LidStats is a native macOS menu bar app for Apple Silicon MacBooks. It shows CPU, system power, network, and thermal readings, and can keep a MacBook awake with the lid closed.
+LidStats is a native macOS menu bar app for Apple Silicon MacBooks. It shows CPU, system power, network, thermal, and memory pressure readings, and can keep a MacBook awake with the lid closed.
 
 ## Why I built it
 
@@ -16,7 +16,7 @@ LidStats attempts to switch to Low Power Mode when the lid closes and end the ke
 
 ## Install or build
 
-When a signed release is available, download `LidStats.pkg` from the project’s GitHub Releases. End any active session and quit LidStats before running the installer. The package installs the app in Applications, sets up the helper for the signed-in account, and opens LidStats.
+When a signed release is available, download `LidStats.pkg` from the project’s GitHub Releases. End any active session before running the installer. If LidStats is open, the installer quits it and reopens it when it finishes. The package installs the app in Applications, sets up the helper for the signed-in account, and opens LidStats.
 
 ### Build from source
 
@@ -42,9 +42,10 @@ Quit and reopen LidStats after installing the helper if you want it to offer a s
 | Stat | What it shows |
 | --- | --- |
 | **CPU** | Total utilization and a vertical bar. |
-| **CHG / SYS** | Charger input and total system draw in watts, read from the battery gauge. Both numbers turn green when input exceeds system draw and red when system draw exceeds input. Red with the charger connected means the charger can’t keep up and the battery covers the difference. On battery, CHG reads 0 W. Hover for the charger rating and battery flow. |
+| **CHG / SYS** | Charger input and total system draw in watts, read from the SMC power sensors about once a second, with the battery gauge as a fallback. Both numbers turn green when input exceeds system draw and red when system draw exceeds input. Red with the charger connected means the charger can’t keep up and the battery covers the difference. On battery, CHG reads 0 W. Hover for the charger rating and battery flow. |
 | **↑ / ↓** | Upload and download rates across active Wi-Fi and Ethernet interfaces. |
 | **HEAT** | The current macOS thermal pressure. It appears only at Fair or higher and stays hidden while the state is OK. Hover over the stats to read the full state name. |
+| **MEM** | The kernel’s memory pressure level, the same one Activity Monitor graphs. It appears only at **Warn** or **Crit** and stays hidden while memory pressure is normal. |
 
 | HEAT | macOS thermal state | What it means |
 | --- | --- | --- |
@@ -82,7 +83,7 @@ open LidStats.app
 
 The upgrade preserves the recovery journal. If an upgrade is interrupted, rerun the setup command so it can recover the previous installation before retrying.
 
-To upgrade a packaged installation, quit the app and run the newer `.pkg`. To uninstall the helper from a packaged installation, run:
+To upgrade a packaged installation, end any active session and run the newer `.pkg`. To uninstall the helper from a packaged installation, run:
 
 ```sh
 /Applications/LidStats.app/Contents/Resources/setup-helper.sh uninstall
