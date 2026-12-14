@@ -1,6 +1,6 @@
 # Building the macOS installer
 
-The native Installer package puts LidStats in `/Applications` and installs or upgrades the privileged helper for the signed-in account. The installer requires administrator authentication and targets the current Apple Silicon startup volume. Upgrades keep the existing authorized account and restore the previous app if helper setup fails. End any session and quit LidStats before upgrading. The helper setup uses the same recovery journal and rollback logic as a source install.
+The native Installer package puts LidStats in `/Applications` and installs or upgrades the privileged helper for the signed-in account. The installer requires administrator authentication and targets the current Apple Silicon startup volume. Upgrades keep the existing authorized account and restore the previous app if helper setup fails. If LidStats is running without a keep-awake session, the installer quits it and reopens it afterward. If a session is active or still restoring power settings, the installer stops and asks you to end the session first. The helper setup uses the same recovery journal and rollback logic as a source install.
 
 ## Local build
 
