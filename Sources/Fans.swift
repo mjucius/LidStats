@@ -154,11 +154,12 @@ final class FanController {
         manual = true
     }
 
-    /// Hands every fan back to macOS automatic control. Unless forced, does nothing while macOS already has them.
+    /// Hands every fan back to macOS automatic control. Unless forced, writes only to fans the SMC reports
+    /// as still in manual mode, so the hardware state, not our bookkeeping, decides.
     func release(force: Bool = false) {
-        guard force || manual else { return }
         for position in fans.indices {
-            smc.write("F\(fans[position].index)md", uint8: 0)
+            let key = "F\(fans[position].index)md"
+            if force || smc.uint8(key) != 0 { smc.write(key, uint8: 0) }
             fans[position].target = nil
         }
         manual = false
