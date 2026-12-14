@@ -2,7 +2,8 @@ name: Release installer
 
 on:
   push:
-    tags: ['v*']
+    # Only version tags like v1.2.3. The validate-tag job repeats this check with a strict regex.
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
 
 permissions:
   contents: read
