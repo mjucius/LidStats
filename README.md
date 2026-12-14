@@ -1,6 +1,6 @@
 # LidStats
 
-LidStats is a native macOS menu bar app for Apple Silicon MacBooks. It shows CPU, system power, network, thermal, and memory pressure readings, and can keep a MacBook awake with the lid closed.
+LidStats is a native macOS menu bar app for Apple Silicon MacBooks. It shows CPU, system power, network, thermal, and memory pressure readings, can keep a MacBook awake with the lid closed, and can run the fans on a quieter or cooler profile than macOS.
 
 ## Why I built it
 
@@ -45,7 +45,7 @@ Quit and reopen LidStats after installing the helper if you want it to offer a s
 | **CHG / SYS** | Charger input and total system draw in watts, read from the SMC power sensors about once a second, with the battery gauge as a fallback. Both numbers turn green when input exceeds system draw and red when system draw exceeds input. Red with the charger connected means the charger can’t keep up and the battery covers the difference. On battery, CHG reads 0 W. Hover for the charger rating and battery flow. |
 | **↑ / ↓** | Upload and download rates across active Wi-Fi and Ethernet interfaces. |
 | **HEAT** | The current macOS thermal pressure. It appears only at Fair or higher and stays hidden while the state is OK. Hover over the stats to read the full state name. |
-| **MEM** | The kernel’s memory pressure level, the same one Activity Monitor graphs. It appears only at **Warn** or **Crit** and stays hidden while memory pressure is normal. |
+| **MEM** | The kernel’s memory pressure level, the same one Activity Monitor graphs. It appears only at **High** or **Crit** and stays hidden while memory pressure is normal. |
 
 | HEAT | macOS thermal state | What it means |
 | --- | --- | --- |
@@ -57,7 +57,26 @@ Quit and reopen LidStats after installing the helper if you want it to offer a s
 
 Thermal pressure describes the system’s response to heat. It doesn’t measure temperature or quantify the slowdown. [Apple’s thermal state documentation](https://developer.apple.com/documentation/foundation/processinfo/thermalstate-swift.enum)
 
-Open **Settings…** to show, hide, recolor, or reorder each stat, and to pick the System Power colors for when CHG or SYS is higher. Adjacent network rates stack by default. Turn off **Stack upload and download** to display them side by side.
+Hover over the stats for a larger panel with one reading per line, including CPU and GPU temperatures, fan speeds, and the fan mode.
+
+Open **Settings…** to show, hide, recolor, or reorder each stat, and to pick the System Power colors for when CHG or SYS is higher. Adjacent network rates stack by default. Turn off **Stack upload and download** to display them side by side. To make the stats easier to read:
+
+- **Menu bar text size** sets **Standard**, **Large** (the default), or **Extra Large**, up to the height of the menu bar. The hover panel follows the same size.
+- **Width** picks **Condensed** (the default), **Standard**, or **Compressed** letterforms. Narrower text keeps larger sizes from taking too much menu bar space.
+- **High-contrast text** draws the stats in plain white or black and shows their colors as thin strips beside them. It is always on while macOS **Increase Contrast** is enabled.
+
+## Fan control
+
+On Apple Silicon Macs with fans, the **Fans** menu shows each fan's speed and the hottest CPU or GPU temperature, and switches between these modes. Fan control requires the current helper. Macs without fans, such as the MacBook Air, don't show the menu.
+
+| Mode | What it does |
+| --- | --- |
+| **macOS Automatic** | macOS manages the fans. This is the default. |
+| **Quiet** | Holds the fans at minimum until the hottest CPU or GPU sensor passes 95 °C, then ramps up to 60% of their range by 104 °C. At 105 °C it hands control back to macOS until temperatures stay below 95 °C for at least a minute. Expect the chip to throttle sooner under sustained load. |
+| **Cool** | Leaves the fans to macOS while macOS reports normal thermal pressure. From **Fair** pressure up, it ramps from 50 °C to full speed at 95 °C, and returns control to macOS after 30 seconds back at normal. |
+| **Max** | Runs the fans at full speed. |
+
+The helper changes fan speed at most every 10 seconds, using the average temperature over that time, so the fans don't audibly hunt. Each fan runs at the same share of its own speed range. It returns the fans to macOS automatic control whenever a sensor or fan write fails, when the helper stops, and when it starts up, so a crash doesn't leave them at a fixed speed. The chip's own thermal protection keeps working in every mode.
 
 ## Keep-awake sessions
 

@@ -40,6 +40,8 @@ final class MenuStats {
 
     /// Which way power is flowing: input above system draw, or system draw above input.
     enum Flow { case charging, draining }
+    /// What the hover panel shows: a title and one row per metric, refreshed on every render.
+    private(set) var details: (title: String, rows: [(label: String, value: String)]) = ("LidStats", [])
     private var activeRingImage: NSImage?
     private var activeRing: SessionRing?
 
@@ -86,6 +88,71 @@ final class MenuStats {
     private(set) var hidden = UserDefaults.standard.stringArray(forKey: "hiddenMenuStats")
         .map { Set($0.compactMap(Metric.init(rawValue:))) } ?? MenuStats.defaultHidden
     private(set) var stackNetwork = UserDefaults.standard.object(forKey: "stackMenuNetwork") as? Bool ?? true
+
+    enum TextSize: String, CaseIterable {
+        case standard, large, extraLarge
+
+        var title: String {
+            switch self {
+            case .standard: return "Standard"
+            case .large: return "Large"
+            case .extraLarge: return "Extra Large"
+            }
+        }
+        var hoverFontSize: CGFloat {
+            switch self {
+            case .standard: return 13
+            case .large: return 15
+            case .extraLarge: return 17
+            }
+        }
+        var scale: CGFloat {
+            switch self {
+            case .standard: return 1
+            case .large: return 1.4
+            case .extraLarge: return 1.8
+            }
+        }
+    }
+    static let defaultTextSize = TextSize.large
+
+    /// SF Pro's narrower widths, so larger text takes less menu bar space.
+    enum TextWidth: String, CaseIterable {
+        case standard, condensed, compressed
+
+        var title: String {
+            switch self {
+            case .standard: return "Standard"
+            case .condensed: return "Condensed"
+            case .compressed: return "Compressed"
+            }
+        }
+        var width: NSFont.Width {
+            switch self {
+            case .standard: return .standard
+            case .condensed: return .condensed
+            case .compressed: return .compressed
+            }
+        }
+    }
+    static let defaultTextWidth = TextWidth.condensed
+    private(set) var textWidth = UserDefaults.standard.string(forKey: "menuTextWidth").flatMap(TextWidth.init(rawValue:))
+        ?? MenuStats.defaultTextWidth
+
+    /// The system font at a width, with fixed-width digits so values don't jitter as they change.
+    private static func font(size: CGFloat, weight: NSFont.Weight, width: NSFont.Width) -> NSFont {
+        let base = NSFont.systemFont(ofSize: size, weight: weight, width: width)
+        let digits: [NSFontDescriptor.FeatureKey: Int] = [.typeIdentifier: kNumberSpacingType,
+                                                          .selectorIdentifier: kMonospacedNumbersSelector]
+        return NSFont(descriptor: base.fontDescriptor.addingAttributes([.featureSettings: [digits]]), size: size) ?? base
+    }
+    private(set) var textSize = UserDefaults.standard.string(forKey: "menuTextSize").flatMap(TextSize.init(rawValue:))
+        ?? MenuStats.defaultTextSize
+    /// Plain white (or black) text, with color kept to the CPU bar and thin accent strips.
+    private(set) var highContrastText = UserDefaults.standard.bool(forKey: "menuHighContrastText")
+    var usesHighContrast: Bool {
+        highContrastText || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+    }
     private var customColors: [Metric: NSColor] = {
         var colors: [Metric: NSColor] = [:]
         for metric in Metric.allCases {
@@ -108,7 +175,13 @@ final class MenuStats {
     }
 
     func save(order: [Metric], hidden: Set<Metric>, colors: [Metric: NSColor], flowColors: [Flow: NSColor],
-              stackNetwork: Bool) {
+              stackNetwork: Bool, textSize: TextSize, textWidth: TextWidth, highContrastText: Bool) {
+        self.textSize = textSize
+        self.textWidth = textWidth
+        UserDefaults.standard.set(textWidth.rawValue, forKey: "menuTextWidth")
+        self.highContrastText = highContrastText
+        UserDefaults.standard.set(textSize.rawValue, forKey: "menuTextSize")
+        UserDefaults.standard.set(highContrastText, forKey: "menuHighContrastText")
         self.order = order
         self.hidden = hidden
         self.stackNetwork = stackNetwork
@@ -134,8 +207,8 @@ final class MenuStats {
     func color(for flow: Flow, dark: Bool) -> NSColor {
         if let color = customFlowColors[flow] { return color }
         switch flow {
-        case .charging: return NSColor(srgbRed: dark ? 0.3 : 0.1, green: dark ? 0.85 : 0.55, blue: dark ? 0.4 : 0.2, alpha: 1)
-        case .draining: return NSColor(srgbRed: dark ? 1 : 0.8, green: dark ? 0.35 : 0.1, blue: dark ? 0.3 : 0.1, alpha: 1)
+        case .charging: return NSColor(srgbRed: dark ? 0.35 : 0, green: dark ? 0.95 : 0.45, blue: dark ? 0.45 : 0.1, alpha: 1)
+        case .draining: return NSColor(srgbRed: dark ? 1 : 0.72, green: dark ? 0.45 : 0, blue: dark ? 0.4 : 0, alpha: 1)
         }
     }
 
@@ -145,8 +218,8 @@ final class MenuStats {
         if let color = customColors[metric] { return color }
         switch metric {
         case .cpu, .power, .thermal, .memory: return dark ? .white : .black
-        case .upload: return NSColor(srgbRed: dark ? 1 : 0.65, green: dark ? 0.69 : 0.27, blue: 0.16, alpha: 1)
-        case .download: return NSColor(srgbRed: dark ? 0.42 : 0, green: dark ? 0.78 : 0.33, blue: dark ? 1 : 0.66, alpha: 1)
+        case .upload: return NSColor(srgbRed: dark ? 1 : 0.6, green: dark ? 0.75 : 0.22, blue: dark ? 0.25 : 0, alpha: 1)
+        case .download: return NSColor(srgbRed: dark ? 0.5 : 0, green: dark ? 0.82 : 0.3, blue: dark ? 1 : 0.62, alpha: 1)
         }
     }
 
@@ -181,7 +254,28 @@ final class MenuStats {
         }
     }
 
+    /// Hottest CPU (Tp*) and GPU (Tg*) die sensors and each fan's speed, for the hover panel.
+    private(set) var cpuTemperature: Double?
+    private(set) var gpuTemperature: Double?
+    private(set) var fanRPMs: [Int] = []
+    private lazy var dieSensors: (cpu: [String], gpu: [String]) = {
+        let keys = smc.allKeys().filter { $0.hasPrefix("Tp") || $0.hasPrefix("Tg") }
+            .filter { smc.float($0).map { (1...130).contains($0) } ?? false }
+        return (keys.filter { $0.hasPrefix("Tp") }, keys.filter { $0.hasPrefix("Tg") })
+    }()
+    private lazy var fanCount = Int(smc.uint8("FNum") ?? 0)
+
+    private func sampleThermals() {
+        func hottest(_ keys: [String]) -> Double? {
+            keys.compactMap { smc.float($0) }.filter { (1...130).contains($0) }.max().map(Double.init)
+        }
+        cpuTemperature = hottest(dieSensors.cpu)
+        gpuTemperature = hottest(dieSensors.gpu)
+        fanRPMs = (0..<min(fanCount, 4)).compactMap { smc.float("F\($0)Ac").map { Int($0.rounded()) } }
+    }
+
     func sample() {
+        sampleThermals()
         power = hidden.contains(.power) ? nil : powerReading()
         updateBalance()
         memoryPressure = hidden.contains(.memory) ? nil : Self.memoryPressureLevel()
@@ -339,6 +433,15 @@ final class MenuStats {
         return String(format: "%.0f %@", unit == "GB/s" ? value : min(999, value.rounded()), unit)
     }
 
+    /// The menu bar's real height, which is taller than `NSStatusBar.thickness` on notched displays.
+    private static func menuBarHeight(for button: NSStatusBarButton) -> CGFloat {
+        if let screen = button.window?.screen {
+            let height = screen.frame.maxY - screen.visibleFrame.maxY
+            if height > 0 { return height }
+        }
+        return NSStatusBar.system.thickness
+    }
+
     func render(active: Bool, uncertain: Bool = false,
                 thermalState: ProcessInfo.ThermalState = ProcessInfo.processInfo.thermalState,
                 on button: NSStatusBarButton) {
@@ -353,7 +456,7 @@ final class MenuStats {
         let memory: (display: String, full: String)
         switch memoryPressure {
         case .normal: memory = ("OK", "Normal")
-        case .warning: memory = ("Warn", "Warning")
+        case .warning: memory = ("High", "High")
         case .critical: memory = ("Crit", "Critical")
         case nil: memory = ("—", "Unknown")
         }
@@ -374,7 +477,7 @@ final class MenuStats {
             .withSymbolConfiguration(.init(paletteColors: [ink]))
         let bolt = NSImage(systemSymbolName: "bolt.fill", accessibilityDescription: nil)
         let fraction = CGFloat(cpu ?? 0) / 100
-        let pixel = 1 / (button.window?.backingScaleFactor ?? 1)
+        let devicePixel = 1 / (button.window?.backingScaleFactor ?? 1)
         var groups: [[Metric]] = []
         // Thermal and memory pressure only take menu bar space while macOS reports pressure.
         let memoryUnderPressure = memoryPressure == .warning || memoryPressure == .critical
@@ -389,35 +492,45 @@ final class MenuStats {
         func styled(_ text: String, size: CGFloat, color: NSColor,
                     boldValue: Substring? = nil) -> NSAttributedString {
             let attributed = NSMutableAttributedString(string: text, attributes: [
-                .font: NSFont.monospacedDigitSystemFont(ofSize: size, weight: .medium),
+                .font: Self.font(size: size, weight: .semibold, width: textWidth.width),
                 .foregroundColor: color
             ])
             if let boldValue {
                 let range = (text as NSString).range(of: String(boldValue))
                 if range.location != NSNotFound {
-                    attributed.addAttribute(.font, value: NSFont.monospacedDigitSystemFont(ofSize: size, weight: .bold),
+                    attributed.addAttribute(.font, value: Self.font(size: size, weight: .bold, width: textWidth.width),
                                             range: range)
                 }
             }
             return attributed
         }
-        let padding: CGFloat = 4
-        let gap: CGFloat = 5
+        // Layout is in a 22 pt design space, scaled up to the chosen text size but never past the menu bar's height.
+        let scale = groups.isEmpty ? 1 : min(textSize.scale, max(1, (Self.menuBarHeight(for: button) - 4) / 22))
+        // Spacing stays the same on screen at every text size.
+        let padding: CGFloat = 3 / scale
+        let gap: CGFloat = 4 / scale
         let cpuTextInset: CGFloat = 8
+        // High contrast draws text in plain ink and moves color to thin strips beside the text.
+        let highContrast = usesHighContrast
+        let accentInset: CGFloat = 4.5
         let columns = groups.map { group in
             var reservedWidth: CGFloat = 0
             var lines: [(text: NSAttributedString, x: CGFloat, y: CGFloat)] = []
             var barColor: NSColor?
+            var accents: [(color: NSColor, y: CGFloat, height: CGFloat)] = []
             for (row, metric) in group.enumerated() {
-                let color = color(for: metric, dark: dark)
+                let metricColor = color(for: metric, dark: dark)
+                let color = highContrast ? ink : metricColor
                 switch metric {
                 case .cpu:
-                    barColor = color
+                    barColor = metricColor
                     reservedWidth = max(reservedWidth, cpuTextInset + styled("100%", size: 9, color: color).size().width)
                     lines.append((styled("CPU", size: 8, color: color), cpuTextInset, 11))
                     lines.append((styled(cpuValue, size: 9, color: color), cpuTextInset, 1))
                 case .power:
-                    let color = balance.map { self.color(for: $0, dark: dark) } ?? color
+                    let flowColor = balance.map { self.color(for: $0, dark: dark) }
+                    if highContrast, let flowColor { accents.append((flowColor, 2, 18)) }
+                    let color = highContrast ? ink : (flowColor ?? color)
                     let labelWidth = ["CHG ", "SYS "].map { styled($0, size: 8, color: color).size().width }.max() ?? 0
                     let valueWidth = styled("999 W", size: 8, color: color, boldValue: "999").size().width
                     reservedWidth = max(reservedWidth, labelWidth + valueWidth)
@@ -431,7 +544,7 @@ final class MenuStats {
                 case .memory:
                     lines.append((styled("MEM", size: 8, color: color), 0, 11))
                     lines.append((styled(memory.display, size: 9, color: color), 0, 1))
-                    for stage in ["Warn", "Crit"] {
+                    for stage in ["High", "Crit"] {
                         reservedWidth = max(reservedWidth, styled(stage, size: 9, color: color).size().width)
                     }
                 case .thermal:
@@ -444,6 +557,9 @@ final class MenuStats {
                     let rate = metric == .upload ? up : down
                     let arrow = metric == .upload ? "↑" : "↓"
                     let y: CGFloat = group.count == 1 ? 6 : (row == 0 ? 11 : 1)
+                    if highContrast && metricColor != ink {
+                        accents.append(group.count == 1 ? (metricColor, 2, 18) : (metricColor, row == 0 ? 11.5 : 1.5, 9))
+                    }
                     for unit in ["KB/s", "MB/s", "GB/s"] {
                         let sample = styled("\(arrow) 99.9 \(unit)", size: 8, color: color, boldValue: "99.9")
                         reservedWidth = max(reservedWidth, sample.size().width)
@@ -453,12 +569,20 @@ final class MenuStats {
                     lines.append((text, 0, y))
                 }
             }
+            if !accents.isEmpty {
+                lines = lines.map { ($0.text, $0.x + accentInset, $0.y) }
+                reservedWidth += accentInset
+            }
             let width = ceil(max(reservedWidth, lines.map { $0.x + $0.text.size().width }.max() ?? 0))
-            return (lines: lines, barColor: barColor, width: width)
+            return (lines: lines, barColor: barColor, accents: accents, width: width)
         }
         let imageWidth = columns.isEmpty ? 16 : 2 * padding + columns.reduce(0) { $0 + $1.width }
             + CGFloat(columns.count - 1) * gap
-        let image = NSImage(size: NSSize(width: imageWidth, height: 22), flipped: false) { _ in
+        let pixel = devicePixel / scale
+        let image = NSImage(size: NSSize(width: ceil(imageWidth * scale), height: ceil(22 * scale)), flipped: false) { _ in
+            let transform = NSAffineTransform()
+            transform.scale(by: scale)
+            transform.concat()
             if columns.isEmpty {
                 let iconRect = NSRect(x: 0, y: 3, width: 16, height: 16)
                 if active, let bolt {
@@ -493,6 +617,11 @@ final class MenuStats {
                     border.lineWidth = pixel
                     border.stroke()
                 }
+                for accent in column.accents {
+                    accent.color.setFill()
+                    NSBezierPath(roundedRect: NSRect(x: x, y: accent.y, width: 2.5, height: accent.height),
+                                 xRadius: 1.25, yRadius: 1.25).fill()
+                }
                 for line in column.lines {
                     line.text.draw(at: NSPoint(x: x + line.x, y: line.y))
                 }
@@ -511,128 +640,44 @@ final class MenuStats {
             activeRing = nil
             button.image = image
         }
-        var labels = [active ? "Keep-awake session active" : "LidStats"]
+        var rows: [(label: String, value: String)] = []
         for metric in order where !hidden.contains(metric) {
             switch metric {
-            case .cpu: labels.append("CPU \(cpuValue)")
+            case .cpu: rows.append(("CPU", cpuValue))
             case .power:
-                guard let power else { labels.append("System power unavailable"); break }
-                var parts: [String] = []
+                guard let power else { rows.append(("System power", "Unavailable")); break }
                 if power.external {
-                    var input = "Charger input \(watts(power.input))"
+                    var input = watts(power.input)
                     if let rated = power.adapterWatts { input += " of \(rated) W" }
-                    parts.append(input)
+                    rows.append(("Charger input", input))
                 } else {
-                    parts.append("On battery")
+                    rows.append(("Power source", "Battery"))
                 }
-                parts.append("system draw \(watts(power.load))")
+                rows.append(("System draw", watts(power.load)))
                 switch batteryFlow {
-                case .charging: parts.append("battery charging \(watts(power.battery))")
-                case .draining: parts.append("battery draining \(watts(power.battery))")
-                case nil: parts.append(power.battery == nil ? "battery flow unavailable" : "battery steady")
+                case .charging: rows.append(("Battery", "Charging \(watts(power.battery))"))
+                case .draining: rows.append(("Battery", "Draining \(watts(power.battery))"))
+                case nil: rows.append(("Battery", power.battery == nil ? "Flow unavailable" : "Steady"))
                 }
-                labels.append(parts.joined(separator: " · "))
-            case .upload: labels.append("Upload \(up)")
-            case .download: labels.append("Download \(down)")
-            case .thermal: labels.append("Thermal pressure \(thermal.full)")
-            case .memory: labels.append("Memory pressure \(memory.full)")
+            case .upload: rows.append(("Upload", up))
+            case .download: rows.append(("Download", down))
+            case .thermal: rows.append(("Thermal pressure", thermal.full))
+            case .memory: rows.append(("Memory pressure", memory.full))
             }
         }
-        let label = labels.joined(separator: ", ")
-        button.setAccessibilityLabel(label)
-        button.toolTip = label
-    }
-}
-
-
-/// Read-only access to the System Management Controller's sensor keys.
-private final class SMC {
-    // Mirrors the kernel's SMCKeyData_t. Fields are flattened so Swift lays them out as C does.
-    private struct KeyData {
-        var key: UInt32 = 0
-        var version: (UInt8, UInt8, UInt8, UInt8, UInt16) = (0, 0, 0, 0, 0)
-        var limits: (UInt16, UInt16, UInt32, UInt32, UInt32) = (0, 0, 0, 0, 0)
-        var dataSize: UInt32 = 0
-        var dataType: UInt32 = 0
-        var dataAttributes: UInt8 = 0
-        var padding: (UInt8, UInt8, UInt8) = (0, 0, 0)
-        var result: UInt8 = 0
-        var status: UInt8 = 0
-        var command: UInt8 = 0
-        var data32: UInt32 = 0
-        var bytes: (UInt64, UInt64, UInt64, UInt64) = (0, 0, 0, 0)
-    }
-
-    private var connection: io_connect_t = IO_OBJECT_NULL
-    private var keyInfo: [UInt32: (size: UInt32, type: UInt32)] = [:]
-    private var failed = false
-
-    deinit {
-        if connection != IO_OBJECT_NULL { IOServiceClose(connection) }
-    }
-
-    func float(_ key: String) -> Float? {
-        guard let bytes = read(key, type: "flt "), bytes.count == 4 else { return nil }
-        return bytes.withUnsafeBytes { $0.loadUnaligned(as: Float.self) }.nonFiniteNil
-    }
-
-    func int16(_ key: String) -> Int16? {
-        guard let bytes = read(key, type: "si16"), bytes.count == 2 else { return nil }
-        return Int16(littleEndian: bytes.withUnsafeBytes { $0.loadUnaligned(as: Int16.self) })
-    }
-
-    func uint16(_ key: String) -> UInt16? {
-        guard let bytes = read(key, type: "ui16"), bytes.count == 2 else { return nil }
-        return UInt16(littleEndian: bytes.withUnsafeBytes { $0.loadUnaligned(as: UInt16.self) })
-    }
-
-    private static func code(_ text: String) -> UInt32 { text.utf8.reduce(0) { $0 << 8 | UInt32($1) } }
-
-    private func open() -> Bool {
-        if connection != IO_OBJECT_NULL { return true }
-        guard !failed else { return false }
-        let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSMC"))
-        guard service != IO_OBJECT_NULL else { failed = true; return false }
-        defer { IOObjectRelease(service) }
-        guard IOServiceOpen(service, mach_task_self_, 0, &connection) == KERN_SUCCESS else {
-            connection = IO_OBJECT_NULL
-            failed = true
-            return false
+        if let cpuTemperature { rows.append(("CPU temperature", "\(Int(cpuTemperature.rounded())) °C")) }
+        if let gpuTemperature { rows.append(("GPU temperature", "\(Int(gpuTemperature.rounded())) °C")) }
+        if fanRPMs.count == 1 {
+            rows.append(("Fan", "\(fanRPMs[0]) RPM"))
+        } else {
+            for (index, rpm) in fanRPMs.enumerated() { rows.append(("Fan \(index + 1)", "\(rpm) RPM")) }
         }
-        return true
-    }
-
-    private func call(_ input: KeyData) -> KeyData? {
-        var input = input
-        var output = KeyData()
-        var size = MemoryLayout<KeyData>.size
-        let result = IOConnectCallStructMethod(connection, 2, &input, MemoryLayout<KeyData>.size, &output, &size)
-        return result == KERN_SUCCESS && output.result == 0 ? output : nil
-    }
-
-    private func read(_ name: String, type: String) -> [UInt8]? {
-        guard open() else { return nil }
-        let key = Self.code(name)
-        if keyInfo[key] == nil {
-            var request = KeyData()
-            request.key = key
-            request.command = 9 // Read key info.
-            guard let info = call(request) else { return nil }
-            keyInfo[key] = (info.dataSize, info.dataType)
-        }
-        guard let info = keyInfo[key], info.type == Self.code(type), info.size <= 32 else { return nil }
-        var request = KeyData()
-        request.key = key
-        request.dataSize = info.size
-        request.command = 5 // Read bytes.
-        guard let output = call(request) else { return nil }
-        return withUnsafeBytes(of: output.bytes) { Array($0.prefix(Int(info.size))) }
+        details = (active ? "Keep-awake session active" : "LidStats", rows)
+        button.setAccessibilityLabel(([details.title] + rows.map { "\($0.label) \($0.value)" }).joined(separator: ", "))
+        button.toolTip = nil
     }
 }
 
-private extension Float {
-    var nonFiniteNil: Float? { isFinite ? self : nil }
-}
 
 private struct SessionRing {
     let size: NSSize

@@ -51,6 +51,7 @@ final class Sessions {
     private var displaySleepRetry: DisplaySleepRetry?
     private var displaySleepFailed = false
     let safety = PowerSafetyWatch()
+    let fans: FanController
     private var batteryCutoff = defaultBatteryCutoff
     private var cutoffSleepRetry: CutoffSleepRetry?
     private var nextSleepCheck: ContinuousClock.Instant?
@@ -59,6 +60,7 @@ final class Sessions {
 
     init(directory: URL = URL(fileURLWithPath: "/var/db/\(label)", isDirectory: true)) throws {
         self.directory = directory
+        fans = FanController(directory: directory)
         if let value = try? String(contentsOf: cutoffFile, encoding: .utf8),
            let percentage = Int(value), (1...100).contains(percentage) {
             batteryCutoff = percentage
@@ -127,6 +129,9 @@ final class Sessions {
                 try FileManager.default.moveItem(at: file, to: backup)
                 recoveryRequired = false
                 message = "Normal sleep restored. Review your energy mode in System Settings."
+            case .setFanMode:
+                guard let mode = request.fanMode else { throw LidStatsError("Choose a fan mode.") }
+                try fans.setMode(mode)
             case .setBatteryCutoff:
                 guard let percentage = request.batteryCutoff, (1...100).contains(percentage) else {
                     throw LidStatsError("Enter a battery percentage from 1 to 100.")
@@ -149,11 +154,18 @@ final class Sessions {
         let power = MacPower.reading
         let warnings = [recoveryWarning, displaySleepFailed ? "Couldn’t put the display to sleep." : nil]
         let details = ([message] + warnings.compactMap { $0 }).joined(separator: " ")
-        return Status(pluggedIn: power.source == .adapter, deadline: deadline, lidClosed: MacPower.lidClosed,
+        var status = Status(pluggedIn: power.source == .adapter, deadline: deadline, lidClosed: MacPower.lidClosed,
                       lowPowerEnabled: ProcessInfo.processInfo.isLowPowerModeEnabled,
                       message: details,
                       recovering: !sessionActive && recovery != nil, batteryPercentage: power.batteryPercentage,
                       batteryCutoff: batteryCutoff, error: error, sessionActive: sessionActive, lidHistory: lidHistory, recoveryRequired: recoveryRequired, supportsSafetyWatch: true, helperProtocolRevision: powerHelperProtocolRevision)
+        if let fanStatus = fans.status {
+            status.fanMode = fanStatus.mode
+            status.fans = fanStatus.fans
+            status.hottestTemperature = fanStatus.hottest
+            status.fanNote = fanStatus.note
+        }
+        return status
     }
 
     private func start(hours: Int?, expiresAtUptime: TimeInterval?) throws {

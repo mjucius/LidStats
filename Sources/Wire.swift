@@ -8,12 +8,33 @@ let lidHistoryLimit = 12
 let powerHelperProtocolRevision = 2
 
 struct Request: Codable {
-    enum Action: String, Codable { case status, start, stop, setBatteryCutoff, repairSleep }
+    enum Action: String, Codable { case status, start, stop, setBatteryCutoff, repairSleep, setFanMode }
     let action: Action
+    var fanMode: FanMode? = nil
     var hours: Int? = nil
     var batteryCutoff: Int? = nil
     var startRequestedAtUptime: TimeInterval? = nil
     var startExpiresAtUptime: TimeInterval? = nil
+}
+
+/// How the power helper drives the fans. `auto` leaves them entirely to macOS.
+enum FanMode: String, Codable, CaseIterable {
+    case auto, quiet, cool, max
+
+    var title: String {
+        switch self {
+        case .auto: return "macOS Automatic"
+        case .quiet: return "Quiet"
+        case .cool: return "Cool"
+        case .max: return "Max"
+        }
+    }
+}
+
+struct FanStatus: Codable {
+    let rpm: Int
+    let minimum: Int
+    let maximum: Int
 }
 
 struct LidActivity: Codable, Equatable {
@@ -48,6 +69,11 @@ struct Status: Codable {
     var recoveryRequired: Bool? = nil
     var supportsSafetyWatch: Bool? = nil
     var helperProtocolRevision: Int? = nil
+    /// Present only when the helper can control this Mac's fans.
+    var fanMode: FanMode? = nil
+    var fans: [FanStatus]? = nil
+    var hottestTemperature: Double? = nil
+    var fanNote: String? = nil
 
     var hasCurrentPowerHelper: Bool {
         supportsSafetyWatch == true && helperProtocolRevision == powerHelperProtocolRevision
@@ -148,9 +174,9 @@ struct LocalSocket {
     func receive<T: Decodable>(_ type: T.Type, deadline: TimeInterval) throws -> T {
         var data = Data()
         var bytes = [UInt8](repeating: 0, count: 1024)
-        while data.count < 4096 {
+        while data.count < 16384 {
             try wait(for: POLLIN, until: deadline)
-            let available = 4096 - data.count
+            let available = 16384 - data.count
             let count = bytes.withUnsafeMutableBytes {
                 Darwin.recv(descriptor, $0.baseAddress, min($0.count, available), MSG_DONTWAIT)
             }

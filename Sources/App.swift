@@ -8,6 +8,7 @@ import Security
 final class LidStatsApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var item: NSStatusItem?
     private var ringTimer: Timer?
+    private var hover: StatsHover?
     private let menu = NSMenu()
     private let stats = MenuStats()
     private let clientQueue = DispatchQueue(label: "com.lidshift.client")
@@ -64,6 +65,7 @@ final class LidStatsApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         self.item = item
         item.menu = menu
+        if let button = item.button { hover = StatsHover(button: button) }
         menu.delegate = self
         stats.sample()
         updateIcon()
@@ -78,6 +80,7 @@ final class LidStatsApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func menuWillOpen(_ menu: NSMenu) {
+        hover?.enabled = false
         menu.removeAllItems()
         let title = NSMenuItem(title: "LidStats", action: nil, keyEquivalent: "")
         title.attributedTitle = NSAttributedString(string: "LidStats", attributes: [
@@ -144,6 +147,9 @@ final class LidStatsApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if let cutoff = status.batteryCutoff {
                 command("Battery Cutoff… (\(cutoff)%)", #selector(editBatteryCutoff))
             }
+            if let fans = status.fans, !fans.isEmpty, let mode = status.fanMode {
+                menu.addItem(fanMenu(fans: fans, mode: mode, status: status))
+            }
         } else {
             if lastKnownActive {
                 info("Session status unknown · Mac may still be awake")
@@ -158,6 +164,44 @@ final class LidStatsApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         command("About LidStats", #selector(showAbout))
         command("Settings…", #selector(showSettings), shortcut: ",")
         command("Quit LidStats", #selector(quit), shortcut: "q")
+    }
+
+    private func fanMenu(fans: [FanStatus], mode: FanMode, status: Status) -> NSMenuItem {
+        let submenu = NSMenu()
+        func line(_ text: String) { submenu.addItem(NSMenuItem(title: text, action: nil, keyEquivalent: "")) }
+        line(fans.count == 1 ? "Fan \(fans[0].rpm) RPM"
+             : fans.enumerated().map { "Fan \($0.offset + 1) \($0.element.rpm) RPM" }.joined(separator: " · "))
+        if let hottest = status.hottestTemperature {
+            line("Hottest CPU/GPU sensor \(Int(hottest.rounded())) °C")
+        }
+        if let note = status.fanNote { line(note) }
+        submenu.addItem(.separator())
+        let details: [FanMode: String] = [
+            .auto: "Let macOS manage the fans",
+            .quiet: "Minimum speed until the chip passes 95 °C; macOS takes over at 105 °C",
+            .cool: "Like macOS at normal heat; once heat reaches Fair, ramps up from 50 °C to full speed by 95 °C",
+            .max: "Full speed all the time"
+        ]
+        for option in FanMode.allCases {
+            let entry = NSMenuItem(title: option.title, action: #selector(chooseFanMode(_:)), keyEquivalent: "")
+            entry.target = self
+            entry.representedObject = option.rawValue
+            entry.state = option == mode ? .on : .off
+            entry.toolTip = details[option]
+            submenu.addItem(entry)
+        }
+        let item = NSMenuItem(title: "Fans: \(mode.title)", action: nil, keyEquivalent: "")
+        item.submenu = submenu
+        return item
+    }
+
+    @objc private func chooseFanMode(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let mode = FanMode(rawValue: raw) else { return }
+        run(Request(action: .setFanMode, fanMode: mode))
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        hover?.enabled = true
     }
 
     private func info(_ text: String) {
@@ -175,10 +219,12 @@ final class LidStatsApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let button = item?.button {
             let uncertain = status == nil && lastKnownActive
             stats.render(active: active, uncertain: uncertain, on: button)
-            if uncertain {
-                button.toolTip = "Session status unknown. Your Mac may still be kept awake."
-                button.setAccessibilityLabel(button.toolTip)
-            }
+            let note = uncertain ? "Session status unknown · Your Mac may still be kept awake" : nil
+            if let note { button.setAccessibilityLabel(note) }
+            var rows = stats.details.rows
+            if let mode = status?.fanMode, status?.fans?.isEmpty == false { rows.append(("Fan mode", mode.title)) }
+            hover?.update(title: stats.details.title, rows: rows, note: note,
+                          fontSize: stats.textSize.hoverFontSize)
         }
 
         if stats.canAnimateActiveRing {

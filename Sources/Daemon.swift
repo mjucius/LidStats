@@ -85,7 +85,10 @@ enum Daemon {
 
         let timer = DispatchSource.makeTimerSource(queue: queue)
         timer.schedule(deadline: .now(), repeating: .seconds(1), leeway: .milliseconds(100))
-        timer.setEventHandler { sessions.tick() }
+        timer.setEventHandler {
+            sessions.tick()
+            sessions.fans.tick()
+        }
         timer.resume()
 
         let safetyTimer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "com.lidshift.safety", qos: .userInitiated))
@@ -103,6 +106,7 @@ enum Daemon {
             let handler = DispatchSource.makeSignalSource(signal: code, queue: queue)
             handler.setEventHandler {
                 sessions.finish("Power helper stopped.")
+                sessions.fans.release(force: true)
                 unlink(socketPath)
                 exit(0)
             }

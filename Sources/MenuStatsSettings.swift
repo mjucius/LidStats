@@ -17,6 +17,9 @@ final class MenuStatsSettings: NSObject {
     private let stackNetwork = NSButton(checkboxWithTitle: "Stack upload and download", target: nil, action: nil)
     private var flowWells: [MenuStats.Flow: (well: NSColorWell, initialColor: NSColor)] = [:]
     private var flowRow = NSStackView()
+    private let textSize = NSPopUpButton()
+    private let textWidth = NSPopUpButton()
+    private let highContrast = NSButton(checkboxWithTitle: "High-contrast text", target: nil, action: nil)
 
     init(stats: MenuStats, appearance: NSAppearance) {
         self.stats = stats
@@ -58,6 +61,22 @@ final class MenuStatsSettings: NSObject {
         flowRow = NSStackView(views: flowViews)
         flowRow.spacing = 6
         controls.addArrangedSubview(flowRow)
+        textSize.addItems(withTitles: MenuStats.TextSize.allCases.map(\.title))
+        textSize.selectItem(at: MenuStats.TextSize.allCases.firstIndex(of: stats.textSize) ?? 0)
+        textSize.setAccessibilityLabel("Menu bar text size")
+        textWidth.addItems(withTitles: MenuStats.TextWidth.allCases.map(\.title))
+        textWidth.selectItem(at: MenuStats.TextWidth.allCases.firstIndex(of: stats.textWidth) ?? 0)
+        textWidth.setAccessibilityLabel("Menu bar text width")
+        textWidth.toolTip = "Narrower text takes less menu bar space."
+        let sizeRow = NSStackView(views: [NSTextField(labelWithString: "Menu bar text size:"), textSize,
+                                          NSTextField(labelWithString: "Width:"), textWidth])
+        sizeRow.spacing = 6
+        controls.setCustomSpacing(16, after: flowRow)
+        controls.addArrangedSubview(sizeRow)
+        highContrast.state = stats.highContrastText ? .on : .off
+        highContrast.toolTip = "Draw stats in plain white or black, with color shown in thin strips beside them. "
+            + "Always on while Increase Contrast is on in System Settings → Accessibility → Display."
+        controls.addArrangedSubview(highContrast)
         updateArrows()
     }
 
@@ -65,7 +84,7 @@ final class MenuStatsSettings: NSObject {
         let login = NSButton(checkboxWithTitle: "Start at Login", target: nil, action: nil)
         login.state = startsAtLogin ? .on : .off
         login.toolTip = "Open LidStats when you log in."
-        controls.setCustomSpacing(16, after: flowRow)
+        controls.setCustomSpacing(16, after: highContrast)
         controls.addArrangedSubview(login)
         let autoKeepAwake = NSButton(checkboxWithTitle: "Ask to Keep Awake on Launch", target: nil, action: nil)
         autoKeepAwake.state = (UserDefaults.standard.object(forKey: "keepAwakeOnLaunch") as? Bool ?? true) ? .on : .off
@@ -101,12 +120,16 @@ final class MenuStatsSettings: NSObject {
                 flowColors[flow] = entry.well.color == entry.initialColor ? stats.customColor(for: flow) : entry.well.color
             }
             stats.save(order: order, hidden: hidden, colors: colors, flowColors: flowColors,
-                       stackNetwork: stackNetwork.state == .on)
+                       stackNetwork: stackNetwork.state == .on,
+                       textSize: MenuStats.TextSize.allCases[max(0, textSize.indexOfSelectedItem)],
+                       textWidth: MenuStats.TextWidth.allCases[max(0, textWidth.indexOfSelectedItem)],
+                       highContrastText: highContrast.state == .on)
             UserDefaults.standard.set(autoKeepAwake.state == .on, forKey: "keepAwakeOnLaunch")
             return login.state == .on
         } else if response == .alertThirdButtonReturn {
             stats.save(order: MenuStats.Metric.allCases, hidden: MenuStats.defaultHidden, colors: [:], flowColors: [:],
-                       stackNetwork: true)
+                       stackNetwork: true, textSize: MenuStats.defaultTextSize,
+                       textWidth: MenuStats.defaultTextWidth, highContrastText: false)
         }
         return nil
     }
