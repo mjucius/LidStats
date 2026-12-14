@@ -14,6 +14,12 @@ final class MenuStats {
     private var upload: Double?
     private var download: Double?
     private var power: PowerReading?
+    /// The CHG/SYS color state shown in the menu bar. It only switches once a new state has held
+    /// for `balanceHoldSeconds`, so readings that hover near the crossover don't flash the color.
+    private var displayedBalance: Flow?
+    private var pendingBalance: (flow: Flow?, since: TimeInterval)?
+    private var hasBalance = false
+    private static let balanceHoldSeconds: TimeInterval = 5
     private var memoryPressure: MemoryPressure?
     private let smc = SMC()
 
@@ -146,8 +152,38 @@ final class MenuStats {
 
     func customColor(for metric: Metric) -> NSColor? { customColors[metric] }
 
+    private func updateBalance(now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        // Green when input exceeds system draw, red when draw exceeds input.
+        var balance: Flow?
+        if let input = power?.input, let load = power?.load, abs(input - load) >= 0.5 {
+            balance = input > load ? .charging : .draining
+        }
+        guard power != nil else {
+            displayedBalance = nil
+            pendingBalance = nil
+            hasBalance = false
+            return
+        }
+        if !hasBalance {
+            // Show the first reading's color right away.
+            displayedBalance = balance
+            pendingBalance = nil
+            hasBalance = true
+        } else if balance == displayedBalance {
+            pendingBalance = nil
+        } else if let pending = pendingBalance, pending.flow == balance {
+            if now - pending.since >= Self.balanceHoldSeconds {
+                displayedBalance = balance
+                pendingBalance = nil
+            }
+        } else {
+            pendingBalance = (balance, now)
+        }
+    }
+
     func sample() {
         power = hidden.contains(.power) ? nil : powerReading()
+        updateBalance()
         memoryPressure = hidden.contains(.memory) ? nil : Self.memoryPressureLevel()
 
         cpu = nil
@@ -329,11 +365,8 @@ final class MenuStats {
             return String(format: "%.0f W", min(999, abs(value).rounded()))
         }
         let batteryFlow: Flow? = power?.battery.flatMap { abs($0) < 0.5 ? nil : ($0 > 0 ? .charging : .draining) }
-        // CHG and SYS share one color: green when input exceeds system draw, red when draw exceeds input.
-        var balance: Flow?
-        if let input = power?.input, let load = power?.load, abs(input - load) >= 0.5 {
-            balance = input > load ? .charging : .draining
-        }
+        // CHG and SYS share one color, debounced in updateBalance().
+        let balance = displayedBalance
 
         let dark = button.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         let ink: NSColor = dark ? .white : .black
