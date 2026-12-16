@@ -41,8 +41,8 @@ Quit and reopen LidStats after installing the helper if you want it to offer a s
 
 | Stat | What it shows |
 | --- | --- |
-| **CPU** | Total utilization and a vertical bar. |
-| **CHG / SYS** | Charger input and total system draw in watts, read from the SMC power sensors about once a second, with the battery gauge as a fallback. Both numbers turn green when input exceeds system draw and red when system draw exceeds input. Red with the charger connected means the charger can’t keep up and the battery covers the difference. On battery, CHG reads 0 W. Hover for the charger rating and battery flow. |
+| **CPU** | Total utilization and a thin vertical bar that fills with load. |
+| **CHG / SYS** | Charger input and total system draw in watts, read from the SMC power sensors about once a second, with the battery gauge as a fallback. Both numbers turn green when input exceeds system draw and red when system draw exceeds input. With the charger connected, they turn orange once the two stay within 10 W of each other for 10 seconds, which is common near full charge under load. Red with the charger connected means the charger can’t keep up and the battery covers the difference. On battery, CHG reads 0 W. Hover for the charger rating and battery flow. |
 | **↑ / ↓** | Upload and download rates across active Wi-Fi and Ethernet interfaces. |
 | **HEAT** | The current macOS thermal pressure. It appears only at Fair or higher and stays hidden while the state is OK. Hover over the stats to read the full state name. |
 | **MEM** | The kernel’s memory pressure level, the same one Activity Monitor graphs. It appears only at **High** or **Crit** and stays hidden while memory pressure is normal. |
@@ -59,7 +59,7 @@ Thermal pressure describes the system’s response to heat. It doesn’t measure
 
 Hover over the stats for a larger panel with one reading per line, including CPU and GPU temperatures, fan speeds, and the fan mode.
 
-Open **Settings…** to show, hide, recolor, or reorder each stat, and to pick the System Power colors for when CHG or SYS is higher. Adjacent network rates stack by default. Turn off **Stack upload and download** to display them side by side. To make the stats easier to read:
+Open **Settings…** to show, hide, recolor, or reorder each stat, and to pick the System Power colors for when CHG is higher, SYS is higher, or the two are close. Adjacent network rates stack by default. Turn off **Stack upload and download** to display them side by side. To make the stats easier to read:
 
 - **Menu bar text size** sets **Standard**, **Large** (the default), or **Extra Large**, up to the height of the menu bar. The hover panel follows the same size.
 - **Width** picks **Condensed** (the default), **Standard**, or **Compressed** letterforms. Narrower text keeps larger sizes from taking too much menu bar space.

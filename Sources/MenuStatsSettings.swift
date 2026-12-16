@@ -49,12 +49,16 @@ final class MenuStatsSettings: NSObject {
         stackNetwork.state = stats.stackNetwork ? .on : .off
         controls.addArrangedSubview(stackNetwork)
         var flowViews: [NSView] = [NSTextField(labelWithString: "System Power colors:")]
-        for (flow, title) in [(MenuStats.Flow.charging, "CHG higher"), (.draining, "SYS higher")] {
+        for (flow, title, condition) in [
+            (MenuStats.Flow.charging, "CHG higher", "charger input exceeds system draw"),
+            (.balanced, "Close", "the charger is connected and the two stay within 10 W of each other"),
+            (.draining, "SYS higher", "system draw exceeds charger input")
+        ] {
             let initialColor = stats.color(for: flow, dark: dark)
             let well = NSColorWell(style: .minimal)
             well.color = initialColor
-            well.setAccessibilityLabel("System Power color when \(title)")
-            well.toolTip = "Color of CHG and SYS when \(title == "CHG higher" ? "charger input exceeds system draw" : "system draw exceeds charger input")."
+            well.setAccessibilityLabel("System Power color when \(condition)")
+            well.toolTip = "Color of CHG and SYS when \(condition)."
             flowViews += [NSTextField(labelWithString: title), well]
             flowWells[flow] = (well, initialColor)
         }

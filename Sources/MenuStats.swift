@@ -15,11 +15,13 @@ final class MenuStats {
     private var download: Double?
     private var power: PowerReading?
     /// The CHG/SYS color state shown in the menu bar. It only switches once a new state has held
-    /// for `balanceHoldSeconds`, so readings that hover near the crossover don't flash the color.
+    /// for `holdSeconds(for:)`, so readings that hover near a threshold don't flash the color.
     private var displayedBalance: Flow?
     private var pendingBalance: (flow: Flow?, since: TimeInterval)?
     private var hasBalance = false
-    private static let balanceHoldSeconds: TimeInterval = 5
+    /// With the charger connected, input and draw within this many watts count as balanced.
+    private static let balancedWatts = 10.0
+    private static func holdSeconds(for flow: Flow?) -> TimeInterval { flow == .balanced ? 10 : 5 }
     private var memoryPressure: MemoryPressure?
     private let smc = SMC()
 
@@ -38,8 +40,8 @@ final class MenuStats {
         var charging = false
     }
 
-    /// Which way power is flowing: input above system draw, or system draw above input.
-    enum Flow { case charging, draining }
+    /// Which way power is flowing: input above system draw, system draw above input, or the two close together.
+    enum Flow: CaseIterable { case charging, balanced, draining }
     /// What the hover panel shows: a title and one row per metric, refreshed on every render.
     private(set) var details: (title: String, rows: [(label: String, value: String)]) = ("LidStats", [])
     private var activeRingImage: NSImage?
@@ -163,7 +165,7 @@ final class MenuStats {
     }()
     private var customFlowColors: [Flow: NSColor] = {
         var colors: [Flow: NSColor] = [:]
-        for flow in [Flow.charging, .draining] {
+        for flow in Flow.allCases {
             guard let data = UserDefaults.standard.data(forKey: MenuStats.colorKey(for: flow)) else { continue }
             colors[flow] = try? NSKeyedUnarchiver.unarchivedObject(ofClass: NSColor.self, from: data)
         }
@@ -171,7 +173,11 @@ final class MenuStats {
     }()
 
     private static func colorKey(for flow: Flow) -> String {
-        flow == .charging ? "menuPowerChargingColor" : "menuPowerDrainingColor"
+        switch flow {
+        case .charging: return "menuPowerChargingColor"
+        case .balanced: return "menuPowerBalancedColor"
+        case .draining: return "menuPowerDrainingColor"
+        }
     }
 
     func save(order: [Metric], hidden: Set<Metric>, colors: [Metric: NSColor], flowColors: [Flow: NSColor],
@@ -196,7 +202,7 @@ final class MenuStats {
             UserDefaults.standard.set(data, forKey: metric.colorKey)
         }
         customFlowColors = flowColors.mapValues { $0.withAlphaComponent(1) }
-        for flow in [Flow.charging, .draining] {
+        for flow in Flow.allCases {
             let data = customFlowColors[flow].flatMap {
                 try? NSKeyedArchiver.archivedData(withRootObject: $0, requiringSecureCoding: true)
             }
@@ -208,6 +214,7 @@ final class MenuStats {
         if let color = customFlowColors[flow] { return color }
         switch flow {
         case .charging: return NSColor(srgbRed: dark ? 0.35 : 0, green: dark ? 0.95 : 0.45, blue: dark ? 0.45 : 0.1, alpha: 1)
+        case .balanced: return NSColor(srgbRed: dark ? 1 : 0.7, green: dark ? 0.65 : 0.35, blue: dark ? 0.15 : 0, alpha: 1)
         case .draining: return NSColor(srgbRed: dark ? 1 : 0.72, green: dark ? 0.45 : 0, blue: dark ? 0.4 : 0, alpha: 1)
         }
     }
@@ -226,10 +233,15 @@ final class MenuStats {
     func customColor(for metric: Metric) -> NSColor? { customColors[metric] }
 
     private func updateBalance(now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
-        // Green when input exceeds system draw, red when draw exceeds input.
+        // Green when input exceeds system draw, red when draw exceeds input, orange when they are close.
+        // On battery, input is 0 W, so a light load would look close. Only a connected charger can balance.
         var balance: Flow?
-        if let input = power?.input, let load = power?.load, abs(input - load) >= 0.5 {
-            balance = input > load ? .charging : .draining
+        if let power, let input = power.input, let load = power.load {
+            if power.external, abs(input - load) <= Self.balancedWatts {
+                balance = .balanced
+            } else if abs(input - load) >= 0.5 {
+                balance = input > load ? .charging : .draining
+            }
         }
         guard power != nil else {
             displayedBalance = nil
@@ -245,7 +257,7 @@ final class MenuStats {
         } else if balance == displayedBalance {
             pendingBalance = nil
         } else if let pending = pendingBalance, pending.flow == balance {
-            if now - pending.since >= Self.balanceHoldSeconds {
+            if now - pending.since >= Self.holdSeconds(for: balance) {
                 displayedBalance = balance
                 pendingBalance = nil
             }
@@ -477,7 +489,6 @@ final class MenuStats {
             .withSymbolConfiguration(.init(paletteColors: [ink]))
         let bolt = NSImage(systemSymbolName: "bolt.fill", accessibilityDescription: nil)
         let fraction = CGFloat(cpu ?? 0) / 100
-        let devicePixel = 1 / (button.window?.backingScaleFactor ?? 1)
         var groups: [[Metric]] = []
         // Thermal and memory pressure only take menu bar space while macOS reports pressure.
         let memoryUnderPressure = memoryPressure == .warning || memoryPressure == .critical
@@ -509,10 +520,15 @@ final class MenuStats {
         // Spacing stays the same on screen at every text size.
         let padding: CGFloat = 3 / scale
         let gap: CGFloat = 4 / scale
-        let cpuTextInset: CGFloat = 8
         // High contrast draws text in plain ink and moves color to thin strips beside the text.
         let highContrast = usesHighContrast
+        // The CPU bar and the accent strips share one shape, so they read as a set.
+        let stripWidth: CGFloat = 2.5
         let accentInset: CGFloat = 4.5
+        func strip(x: CGFloat, y: CGFloat, height: CGFloat) -> NSBezierPath {
+            NSBezierPath(roundedRect: NSRect(x: x, y: y, width: stripWidth, height: height),
+                         xRadius: stripWidth / 2, yRadius: stripWidth / 2)
+        }
         let columns = groups.map { group in
             var reservedWidth: CGFloat = 0
             var lines: [(text: NSAttributedString, x: CGFloat, y: CGFloat)] = []
@@ -524,9 +540,9 @@ final class MenuStats {
                 switch metric {
                 case .cpu:
                     barColor = metricColor
-                    reservedWidth = max(reservedWidth, cpuTextInset + styled("100%", size: 9, color: color).size().width)
-                    lines.append((styled("CPU", size: 8, color: color), cpuTextInset, 11))
-                    lines.append((styled(cpuValue, size: 9, color: color), cpuTextInset, 1))
+                    reservedWidth = max(reservedWidth, accentInset + styled("100%", size: 9, color: color).size().width)
+                    lines.append((styled("CPU", size: 8, color: color), accentInset, 11))
+                    lines.append((styled(cpuValue, size: 9, color: color), accentInset, 1))
                 case .power:
                     let flowColor = balance.map { self.color(for: $0, dark: dark) }
                     if highContrast, let flowColor { accents.append((flowColor, 2, 18)) }
@@ -578,7 +594,6 @@ final class MenuStats {
         }
         let imageWidth = columns.isEmpty ? 16 : 2 * padding + columns.reduce(0) { $0 + $1.width }
             + CGFloat(columns.count - 1) * gap
-        let pixel = devicePixel / scale
         let image = NSImage(size: NSSize(width: ceil(imageWidth * scale), height: ceil(22 * scale)), flipped: false) { _ in
             let transform = NSAffineTransform()
             transform.scale(by: scale)
@@ -604,23 +619,19 @@ final class MenuStats {
             var x = padding
             for column in columns {
                 if let color = column.barColor {
-                    let track = NSRect(x: x, y: 2, width: 5, height: 18)
-                    color.withAlphaComponent(0.24).setFill()
-                    NSBezierPath(rect: track).fill()
-                    if fraction > 0 {
-                        color.setFill()
-                        NSBezierPath(rect: NSRect(x: x, y: track.minY, width: track.width,
-                                                  height: track.height * fraction)).fill()
-                    }
-                    ink.setStroke()
-                    let border = NSBezierPath(rect: track.insetBy(dx: pixel / 2, dy: pixel / 2))
-                    border.lineWidth = pixel
-                    border.stroke()
+                    let track = strip(x: x, y: 2, height: 18)
+                    color.withAlphaComponent(0.3).setFill()
+                    track.fill()
+                    // Clip the level to the track so its bottom stays rounded at any height.
+                    NSGraphicsContext.saveGraphicsState()
+                    track.addClip()
+                    color.setFill()
+                    NSRect(x: x, y: 2, width: stripWidth, height: 18 * fraction).fill()
+                    NSGraphicsContext.restoreGraphicsState()
                 }
                 for accent in column.accents {
                     accent.color.setFill()
-                    NSBezierPath(roundedRect: NSRect(x: x, y: accent.y, width: 2.5, height: accent.height),
-                                 xRadius: 1.25, yRadius: 1.25).fill()
+                    strip(x: x, y: accent.y, height: accent.height).fill()
                 }
                 for line in column.lines {
                     line.text.draw(at: NSPoint(x: x + line.x, y: line.y))
@@ -657,7 +668,7 @@ final class MenuStats {
                 switch batteryFlow {
                 case .charging: rows.append(("Battery", "Charging \(watts(power.battery))"))
                 case .draining: rows.append(("Battery", "Draining \(watts(power.battery))"))
-                case nil: rows.append(("Battery", power.battery == nil ? "Flow unavailable" : "Steady"))
+                case .balanced, nil: rows.append(("Battery", power.battery == nil ? "Flow unavailable" : "Steady"))
                 }
             case .upload: rows.append(("Upload", up))
             case .download: rows.append(("Download", down))
