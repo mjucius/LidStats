@@ -218,7 +218,8 @@ final class MenuStats {
         if let color = customFlowColors[flow] { return color }
         switch flow {
         case .charging: return NSColor(srgbRed: dark ? 0.35 : 0, green: dark ? 0.95 : 0.45, blue: dark ? 0.45 : 0.1, alpha: 1)
-        case .balanced: return NSColor(srgbRed: dark ? 1 : 0.7, green: dark ? 0.65 : 0.35, blue: dark ? 0.15 : 0, alpha: 1)
+        // In dark mode this sits midway between the upload amber beside it and the draining red.
+        case .balanced: return NSColor(srgbRed: dark ? 1 : 0.7, green: dark ? 0.5 : 0.35, blue: 0, alpha: 1)
         case .draining: return NSColor(srgbRed: dark ? 1 : 0.72, green: dark ? 0.45 : 0, blue: dark ? 0.4 : 0, alpha: 1)
         }
     }
@@ -475,6 +476,14 @@ final class MenuStats {
         return String(format: "%.0f %@", unit == "GB/s" ? value : min(999, value.rounded()), unit)
     }
 
+    /// Splits a reading such as "12.3 MB/s" or "85 W" into its number and a one-letter unit, drawn
+    /// without a space to save menu bar width. The hover panel and VoiceOver keep the full text.
+    private static func compact(_ reading: String) -> (number: Substring, text: String) {
+        let parts = reading.split(separator: " ", maxSplits: 1)
+        guard parts.count == 2 else { return (reading[...], reading) }
+        return (parts[0], "\(parts[0])\(parts[1].prefix(1))")
+    }
+
     /// The menu bar's real height, which is taller than `NSStatusBar.thickness` on notched displays.
     private static func menuBarHeight(for button: NSStatusBarButton) -> CGFloat {
         if let screen = button.window?.screen {
@@ -623,12 +632,11 @@ final class MenuStats {
                     if highContrast, let flowColor { accents.append((flowColor, 2, 18)) }
                     let color = highContrast ? ink : (flowColor ?? color)
                     let labelWidth = ["CHG ", "SYS "].map { styled($0, size: 8, color: color).size().width }.max() ?? 0
-                    let valueWidth = styled("999 W", size: 8, color: color, boldValue: "999").size().width
+                    let valueWidth = styled("999W", size: 8, color: color, boldValue: "999").size().width
                     reservedWidth = max(reservedWidth, labelWidth + valueWidth)
                     for (label, value, y) in [("CHG", power?.input, CGFloat(11)), ("SYS", power?.load, CGFloat(1))] {
-                        let text = watts(value)
-                        let value = styled(text, size: 8, color: color,
-                                           boldValue: text.split(separator: " ", maxSplits: 1).first)
+                        let reading = Self.compact(watts(value))
+                        let value = styled(reading.text, size: 8, color: color, boldValue: reading.number)
                         lines.append((styled(label, size: 8, color: color), 0, y))
                         lines.append((value, labelWidth + valueWidth - value.size().width, y))
                     }
@@ -645,18 +653,19 @@ final class MenuStats {
                         reservedWidth = max(reservedWidth, styled(stage, size: 9, color: color).size().width)
                     }
                 case .upload, .download:
-                    let rate = metric == .upload ? up : down
+                    let rate = Self.compact(metric == .upload ? up : down)
                     let arrow = metric == .upload ? "↑" : "↓"
                     let y: CGFloat = group.count == 1 ? 6 : (row == 0 ? 11 : 1)
                     if highContrast && metricColor != ink {
                         accents.append(group.count == 1 ? (metricColor, 2, 18) : (metricColor, row == 0 ? 11.5 : 1.5, 9))
                     }
-                    for unit in ["KB/s", "MB/s", "GB/s"] {
-                        let sample = styled("\(arrow) 99.9 \(unit)", size: 8, color: color, boldValue: "99.9")
+                    // Reserve the widest reading, so the stats beside it stay put as rates change.
+                    for (number, unit) in [("999", "B"), ("99.9", "K"), ("99.9", "M"), ("99.9", "G")] {
+                        let sample = styled("\(arrow) \(number)\(unit)", size: 8, color: color,
+                                            boldValue: number[...])
                         reservedWidth = max(reservedWidth, sample.size().width)
                     }
-                    let text = styled("\(arrow) \(rate)", size: 8, color: color,
-                                      boldValue: rate.split(separator: " ", maxSplits: 1).first)
+                    let text = styled("\(arrow) \(rate.text)", size: 8, color: color, boldValue: rate.number)
                     lines.append((text, 0, y))
                 }
             }
