@@ -43,7 +43,7 @@ Quit and reopen LidStats after installing the helper if you want it to offer a s
 | --- | --- |
 | **CPU** | Total utilization and a thin vertical bar that fills with load. |
 | **CHG / SYS** | Charger input and total system draw in watts, read from the SMC power sensors about once a second, with the battery gauge as a fallback. Both numbers turn green when input exceeds system draw and red when system draw exceeds input. With the charger connected, they turn orange once the two stay within 10 W of each other for 10 seconds, which is common near full charge under load. Red with the charger connected means the charger can’t keep up and the battery covers the difference. On battery, CHG reads 0 W. Hover for the charger rating and battery flow. |
-| **↑ / ↓** | Upload and download rates across active Wi-Fi and Ethernet interfaces. |
+| **↑ / ↓** | Upload and download rates across active Wi-Fi and Ethernet interfaces. To save space, the menu bar shortens the units: **B**, **K**, **M**, and **G** stand for B/s, KB/s, MB/s, and GB/s. These are bytes, not bits. Hover for the full units. |
 | **HEAT** | The current macOS thermal pressure. It appears only at Fair or higher and stays hidden while the state is OK. Hover over the stats to read the full state name. |
 | **MEM** | The kernel’s memory pressure level, the same one Activity Monitor graphs. It appears only at **High** or **Crit** and stays hidden while memory pressure is normal. |
 
