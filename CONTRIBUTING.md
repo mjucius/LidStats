@@ -10,6 +10,7 @@ Use an Apple Silicon Mac with macOS 13 or later and Xcode or the Command Line To
 
 - `Sources/App.swift` handles the menu, helper requests, login items, and history window.
 - `Sources/MenuStats.swift` and `Sources/MenuStatsSettings.swift` handle readings, drawing, and display preferences.
+- `Sources/ActiveRing.swift` draws and animates the keep-awake ring. `Sources/StatsHover.swift` is the hover panel.
 - `Sources/Wire.swift` defines the local socket protocol.
 - `Sources/Daemon.swift` handles helper startup and client authentication.
 - `Sources/Power.swift` manages keep-awake sessions and the recovery journal. `Sources/MacPower.swift` wraps macOS power settings. `Sources/PowerSafety.swift` contains the watchdog and retry policies.
