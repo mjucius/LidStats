@@ -44,21 +44,18 @@ final class MenuStats {
     enum Flow: CaseIterable { case charging, balanced, draining }
     /// What the hover panel shows: a title and one row per metric, refreshed on every render.
     private(set) var details: (title: String, rows: [(label: String, value: String)]) = ("LidStats", [])
-    private var activeRingImage: NSImage?
-    private var activeRing: SessionRing?
+    private let ringView = ActiveRingView()
+    /// What the menu bar image currently shows, so an unchanged reading doesn't redraw it.
+    private var drawn: DrawnState?
 
-    var canAnimateActiveRing: Bool {
-        activeRing != nil && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-    }
-
-    func updateActiveRing(on button: NSStatusBarButton, uptime: TimeInterval = ProcessInfo.processInfo.systemUptime) {
-        guard let image = activeRingImage, let ring = activeRing else { return }
-        let phase = canAnimateActiveRing ? uptime.truncatingRemainder(dividingBy: 10) / 10 : 0
-        button.image = NSImage(size: image.size, flipped: false) { bounds in
-            ring.draw(phase: CGFloat(phase))
-            image.draw(in: bounds)
-            return true
-        }
+    private struct DrawnState: Equatable {
+        var cpu: Int?
+        var upload, download, input, load: String
+        var balance: Flow?
+        var memoryPressure: MemoryPressure?
+        var thermalState: ProcessInfo.ThermalState
+        var active, uncertain, dark, highContrast: Bool
+        var menuBarHeight: CGFloat
     }
 
     enum Metric: String, CaseIterable {
@@ -143,11 +140,17 @@ final class MenuStats {
 
     /// The system font at a width, with fixed-width digits so values don't jitter as they change.
     private static func font(size: CGFloat, weight: NSFont.Weight, width: NSFont.Width) -> NSFont {
+        let key = FontKey(size: size, weight: weight.rawValue, width: width.rawValue)
+        if let cached = fonts[key] { return cached }
         let base = NSFont.systemFont(ofSize: size, weight: weight, width: width)
         let digits: [NSFontDescriptor.FeatureKey: Int] = [.typeIdentifier: kNumberSpacingType,
                                                           .selectorIdentifier: kMonospacedNumbersSelector]
-        return NSFont(descriptor: base.fontDescriptor.addingAttributes([.featureSettings: [digits]]), size: size) ?? base
+        let font = NSFont(descriptor: base.fontDescriptor.addingAttributes([.featureSettings: [digits]]), size: size) ?? base
+        fonts[key] = font
+        return font
     }
+    private struct FontKey: Hashable { let size, weight, width: CGFloat }
+    private static var fonts: [FontKey: NSFont] = [:]
     private(set) var textSize = UserDefaults.standard.string(forKey: "menuTextSize").flatMap(TextSize.init(rawValue:))
         ?? MenuStats.defaultTextSize
     /// Plain white (or black) text, with color kept to the CPU bar and thin accent strips.
@@ -182,6 +185,7 @@ final class MenuStats {
 
     func save(order: [Metric], hidden: Set<Metric>, colors: [Metric: NSColor], flowColors: [Flow: NSColor],
               stackNetwork: Bool, textSize: TextSize, textWidth: TextWidth, highContrastText: Bool) {
+        drawn = nil
         self.textSize = textSize
         self.textWidth = textWidth
         UserDefaults.standard.set(textWidth.rawValue, forKey: "menuTextWidth")
@@ -277,7 +281,8 @@ final class MenuStats {
     }()
     private lazy var fanCount = Int(smc.uint8("FNum") ?? 0)
 
-    private func sampleThermals() {
+    /// Reads every die sensor, which costs far more than the other stats, so only call it while someone can see the result.
+    func sampleThermals() {
         func hottest(_ keys: [String]) -> Double? {
             keys.compactMap { smc.float($0) }.filter { (1...130).contains($0) }.max().map(Double.init)
         }
@@ -286,8 +291,20 @@ final class MenuStats {
         fanRPMs = (0..<min(fanCount, 4)).compactMap { smc.float("F\($0)Ac").map { Int($0.rounded()) } }
     }
 
-    func sample() {
-        sampleThermals()
+    /// Forgets the previous counters, so the next rates don't average over a pause in sampling.
+    func resetRates() {
+        previousCPU = nil
+        previousTraffic = nil
+    }
+
+    func sample(includingThermals: Bool) {
+        if includingThermals {
+            sampleThermals()
+        } else {
+            cpuTemperature = nil
+            gpuTemperature = nil
+            fanRPMs = []
+        }
         power = hidden.contains(.power) ? nil : powerReading()
         updateBalance()
         memoryPressure = hidden.contains(.memory) ? nil : Self.memoryPressureLevel()
@@ -364,10 +381,11 @@ final class MenuStats {
                 if buffer[offset + 3] == RTM_IFINFO2, length >= MemoryLayout<if_msghdr2>.size {
                     let message = buffer.loadUnaligned(fromByteOffset: offset, as: if_msghdr2.self)
                     // Darwin uses the en prefix for Ethernet and Wi-Fi. Exclude tunnels and virtual bridges.
-                    var name = [CChar](repeating: 0, count: Int(IF_NAMESIZE))
-                    if message.ifm_flags & IFF_UP != 0,
-                       if_indextoname(UInt32(message.ifm_index), &name) != nil,
-                       String(cString: name).hasPrefix("en") {
+                    // The name follows the header in a sockaddr_dl: its length is at byte 5 and its text starts at byte 8.
+                    let address = offset + MemoryLayout<if_msghdr2>.size
+                    if message.ifm_flags & IFF_UP != 0, message.ifm_addrs & RTA_IFP != 0,
+                       address + 10 <= offset + length, buffer[address + 1] == UInt8(AF_LINK), buffer[address + 5] >= 2,
+                       buffer[address + 8] == UInt8(ascii: "e"), buffer[address + 9] == UInt8(ascii: "n") {
                         interfaces[message.ifm_index] = Traffic(inbound: message.ifm_data.ifi_ibytes,
                                                                outbound: message.ifm_data.ifi_obytes)
                     }
@@ -386,7 +404,7 @@ final class MenuStats {
     }
 
     private func powerReading() -> PowerReading? {
-        guard var reading = Self.gaugeReading() else { return nil }
+        guard var reading = cachedGaugeReading() else { return nil }
         // The gauge republishes its telemetry only every 20 seconds or more. The SMC sensors update
         // about once a second, so prefer them and keep the gauge values as a fallback.
         if reading.external, let input = smc.float("PDTR") { reading.input = Double(input) }
@@ -397,10 +415,22 @@ final class MenuStats {
         return reading
     }
 
-    private static func gaugeReading() -> PowerReading? {
+    private var gauge: (reading: PowerReading, time: TimeInterval)?
+
+    /// Copying all of the gauge's properties is slow and they rarely change, so do it every 10 seconds
+    /// or when the charger is connected or disconnected, which is checked every time.
+    private func cachedGaugeReading(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> PowerReading? {
         let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSmartBattery"))
-        guard service != IO_OBJECT_NULL else { return nil }
+        guard service != IO_OBJECT_NULL else { gauge = nil; return nil }
         defer { IOObjectRelease(service) }
+        let external = IORegistryEntryCreateCFProperty(service, "ExternalConnected" as CFString, kCFAllocatorDefault, 0)?
+            .takeRetainedValue() as? Bool ?? false
+        if let gauge, gauge.reading.external == external, now - gauge.time < 10 { return gauge.reading }
+        gauge = Self.gaugeReading(service).map { ($0, now) }
+        return gauge?.reading
+    }
+
+    private static func gaugeReading(_ service: io_service_t) -> PowerReading? {
         var unmanaged: Unmanaged<CFMutableDictionary>?
         guard IORegistryEntryCreateCFProperties(service, &unmanaged, kCFAllocatorDefault, 0) == KERN_SUCCESS,
               let properties = unmanaged?.takeRetainedValue() as? [String: Any] else { return nil }
@@ -484,6 +514,53 @@ final class MenuStats {
         let balance = displayedBalance
 
         let dark = button.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        var rows: [(label: String, value: String)] = []
+        for metric in order where !hidden.contains(metric) {
+            switch metric {
+            case .cpu: rows.append(("CPU", cpuValue))
+            case .power:
+                guard let power else { rows.append(("System power", "Unavailable")); break }
+                if power.external {
+                    var input = watts(power.input)
+                    if let rated = power.adapterWatts { input += " of \(rated) W" }
+                    rows.append(("Charger input", input))
+                } else {
+                    rows.append(("Power source", "Battery"))
+                }
+                rows.append(("System draw", watts(power.load)))
+                switch batteryFlow {
+                case .charging: rows.append(("Battery", "Charging \(watts(power.battery))"))
+                case .draining: rows.append(("Battery", "Draining \(watts(power.battery))"))
+                case .balanced, nil: rows.append(("Battery", power.battery == nil ? "Flow unavailable" : "Steady"))
+                }
+            case .upload: rows.append(("Upload", up))
+            case .download: rows.append(("Download", down))
+            case .thermal: rows.append(("Thermal pressure", thermal.full))
+            case .memory: rows.append(("Memory pressure", memory.full))
+            }
+        }
+        if let cpuTemperature { rows.append(("CPU temperature", "\(Int(cpuTemperature.rounded())) °C")) }
+        if let gpuTemperature { rows.append(("GPU temperature", "\(Int(gpuTemperature.rounded())) °C")) }
+        if fanRPMs.count == 1 {
+            rows.append(("Fan", "\(fanRPMs[0]) RPM"))
+        } else {
+            for (index, rpm) in fanRPMs.enumerated() { rows.append(("Fan \(index + 1)", "\(rpm) RPM")) }
+        }
+        details = (active ? "Keep-awake session active" : "LidStats", rows)
+        let label = ([details.title] + rows.map { "\($0.label) \($0.value)" }).joined(separator: ", ")
+        if button.accessibilityLabel() != label { button.setAccessibilityLabel(label) }
+
+        let menuBarHeight = Self.menuBarHeight(for: button)
+        // High contrast draws text in plain ink and moves color to thin strips beside the text.
+        let highContrast = usesHighContrast
+        ringView.refresh()
+        let state = DrawnState(cpu: cpu, upload: up, download: down, input: watts(power?.input), load: watts(power?.load),
+                               balance: balance, memoryPressure: memoryPressure, thermalState: thermalState,
+                               active: active, uncertain: uncertain, dark: dark, highContrast: highContrast,
+                               menuBarHeight: menuBarHeight)
+        guard state != drawn else { return }
+        drawn = state
+
         let ink: NSColor = dark ? .white : .black
         let symbol = NSImage(systemSymbolName: "bolt.circle", accessibilityDescription: nil)?
             .withSymbolConfiguration(.init(paletteColors: [ink]))
@@ -516,12 +593,10 @@ final class MenuStats {
             return attributed
         }
         // Layout is in a 22 pt design space, scaled up to the chosen text size but never past the menu bar's height.
-        let scale = groups.isEmpty ? 1 : min(textSize.scale, max(1, (Self.menuBarHeight(for: button) - 4) / 22))
+        let scale = groups.isEmpty ? 1 : min(textSize.scale, max(1, (menuBarHeight - 4) / 22))
         // Spacing stays the same on screen at every text size.
         let padding: CGFloat = 3 / scale
         let gap: CGFloat = 4 / scale
-        // High contrast draws text in plain ink and moves color to thin strips beside the text.
-        let highContrast = usesHighContrast
         // The CPU bar and the accent strips share one shape, so they read as a set.
         let stripWidth: CGFloat = 2.5
         let accentInset: CGFloat = 4.5
@@ -640,120 +715,12 @@ final class MenuStats {
             }
             return true
         }
+        button.image = image
         if active && !uncertain && !columns.isEmpty {
-            activeRingImage = image
-            if activeRing?.size != image.size || activeRing?.dark != dark {
-                activeRing = SessionRing(size: image.size, dark: dark)
-            }
-            updateActiveRing(on: button)
+            ringView.show(on: button, size: image.size, dark: dark)
         } else {
-            activeRingImage = nil
-            activeRing = nil
-            button.image = image
+            ringView.hide()
         }
-        var rows: [(label: String, value: String)] = []
-        for metric in order where !hidden.contains(metric) {
-            switch metric {
-            case .cpu: rows.append(("CPU", cpuValue))
-            case .power:
-                guard let power else { rows.append(("System power", "Unavailable")); break }
-                if power.external {
-                    var input = watts(power.input)
-                    if let rated = power.adapterWatts { input += " of \(rated) W" }
-                    rows.append(("Charger input", input))
-                } else {
-                    rows.append(("Power source", "Battery"))
-                }
-                rows.append(("System draw", watts(power.load)))
-                switch batteryFlow {
-                case .charging: rows.append(("Battery", "Charging \(watts(power.battery))"))
-                case .draining: rows.append(("Battery", "Draining \(watts(power.battery))"))
-                case .balanced, nil: rows.append(("Battery", power.battery == nil ? "Flow unavailable" : "Steady"))
-                }
-            case .upload: rows.append(("Upload", up))
-            case .download: rows.append(("Download", down))
-            case .thermal: rows.append(("Thermal pressure", thermal.full))
-            case .memory: rows.append(("Memory pressure", memory.full))
-            }
-        }
-        if let cpuTemperature { rows.append(("CPU temperature", "\(Int(cpuTemperature.rounded())) °C")) }
-        if let gpuTemperature { rows.append(("GPU temperature", "\(Int(gpuTemperature.rounded())) °C")) }
-        if fanRPMs.count == 1 {
-            rows.append(("Fan", "\(fanRPMs[0]) RPM"))
-        } else {
-            for (index, rpm) in fanRPMs.enumerated() { rows.append(("Fan \(index + 1)", "\(rpm) RPM")) }
-        }
-        details = (active ? "Keep-awake session active" : "LidStats", rows)
-        button.setAccessibilityLabel(([details.title] + rows.map { "\($0.label) \($0.value)" }).joined(separator: ", "))
         button.toolTip = nil
-    }
-}
-
-
-private struct SessionRing {
-    let size: NSSize
-    let dark: Bool
-    private let segments: [(path: NSBezierPath, offset: CGFloat)]
-
-    init(size: NSSize, dark: Bool) {
-        self.size = size
-        self.dark = dark
-        let bounds = NSRect(origin: .zero, size: size).insetBy(dx: 1.5, dy: 1.5)
-        let outline = NSBezierPath(roundedRect: bounds, xRadius: 5, yRadius: 5).flattened
-        var start = NSPoint.zero
-        var last = NSPoint.zero
-        var point = NSPoint.zero
-        var length: CGFloat = 0
-        var paths: [(path: NSBezierPath, distance: CGFloat)] = []
-        for index in 0..<outline.elementCount {
-            switch outline.element(at: index, associatedPoints: &point) {
-            case .moveTo:
-                start = point
-                last = point
-                continue
-            case .closePath:
-                point = start
-            case .lineTo:
-                break
-            default:
-                continue
-            }
-
-            let dx = point.x - last.x
-            let dy = point.y - last.y
-            let distance = hypot(dx, dy)
-            if distance > 0 {
-                let count = Int(ceil(distance / 2.5))
-                for part in 0..<count {
-                    let from = CGFloat(part) / CGFloat(count)
-                    let to = CGFloat(part + 1) / CGFloat(count)
-                    let path = NSBezierPath()
-                    path.lineCapStyle = .round
-                    path.move(to: NSPoint(x: last.x + dx * from, y: last.y + dy * from))
-                    path.line(to: NSPoint(x: last.x + dx * to, y: last.y + dy * to))
-                    paths.append((path, length + distance * (from + to) / 2))
-                }
-                length += distance
-            }
-            last = point
-        }
-        segments = paths.map { ($0.path, $0.distance / length) }
-    }
-
-    func draw(phase: CGFloat) {
-        for (path, offset) in segments {
-            let position = offset - phase + (offset < phase ? 1 : 0)
-            let highlight = pow((1 + cos((position - 0.16) * 2 * .pi)) / 2, 6)
-            let color = NSColor(calibratedHue: position, saturation: dark ? 0.68 : 0.89,
-                                brightness: (dark ? 0.86 : 0.58) + 0.14 * highlight, alpha: 1)
-            if highlight > 0.05 {
-                color.withAlphaComponent(0.22 * highlight).setStroke()
-                path.lineWidth = 3
-                path.stroke()
-            }
-            color.setStroke()
-            path.lineWidth = 0.9 + 1.2 * highlight
-            path.stroke()
-        }
     }
 }

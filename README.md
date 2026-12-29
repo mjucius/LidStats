@@ -59,6 +59,8 @@ Thermal pressure describes the system’s response to heat. It doesn’t measure
 
 Hover over the stats for a larger panel with one reading per line, including CPU and GPU temperatures, fan speeds, and the fan mode.
 
+To save energy, LidStats stops updating the stats while the display is asleep, and reads the temperature and fan sensors only while the hover panel is open or VoiceOver is on.
+
 Open **Settings…** to show, hide, recolor, or reorder each stat, and to pick the System Power colors for when CHG is higher, SYS is higher, or the two are close. Adjacent network rates stack by default. Turn off **Stack upload and download** to display them side by side. To make the stats easier to read:
 
 - **Menu bar text size** sets **Standard**, **Large** (the default), or **Extra Large**, up to the height of the menu bar. The hover panel follows the same size.

@@ -18,7 +18,7 @@ if [[ -n "${LIDSTATS_VERSION:-}" ]]; then
     /usr/libexec/PlistBuddy -c "Set CFBundleShortVersionString $LIDSTATS_VERSION" "$app/Contents/Info.plist"
     /usr/libexec/PlistBuddy -c "Set CFBundleVersion $LIDSTATS_VERSION" "$app/Contents/Info.plist"
 fi
-/usr/bin/xcrun swiftc -O -module-cache-path "$PWD/.build/ModuleCache" -target "$target" Sources/Wire.swift Sources/SMC.swift Sources/MenuStats.swift Sources/MenuStatsSettings.swift Sources/StatsHover.swift Sources/App.swift -o "$app/Contents/MacOS/LidStats"
+/usr/bin/xcrun swiftc -O -module-cache-path "$PWD/.build/ModuleCache" -target "$target" Sources/Wire.swift Sources/SMC.swift Sources/ActiveRing.swift Sources/MenuStats.swift Sources/MenuStatsSettings.swift Sources/StatsHover.swift Sources/App.swift -o "$app/Contents/MacOS/LidStats"
 /usr/bin/xcrun swiftc -O -module-cache-path "$PWD/.build/ModuleCache" -target "$target" Sources/Wire.swift Sources/SMC.swift Sources/Fans.swift Sources/MacPower.swift Sources/PowerSafety.swift Sources/Power.swift Sources/Daemon.swift -o "$app/Contents/Resources/lidshift-power"
 for binary in "$app/Contents/MacOS/LidStats" "$app/Contents/Resources/lidshift-power"; do
     [[ "$(/usr/bin/lipo -archs "$binary")" == arm64 ]] || { print -u2 "$binary is not an Apple Silicon binary."; exit 1; }

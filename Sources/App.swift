@@ -7,7 +7,9 @@ import Security
 @main
 final class LidStatsApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var item: NSStatusItem?
-    private var ringTimer: Timer?
+    private var statsTimer: Timer?
+    private var lastRefresh: TimeInterval = 0
+    private var fastRefreshUntil: TimeInterval = 0
     private var hover: StatsHover?
     private let menu = NSMenu()
     private let stats = MenuStats()
@@ -67,16 +69,57 @@ final class LidStatsApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         item.menu = menu
         if let button = item.button { hover = StatsHover(button: button) }
         menu.delegate = self
-        stats.sample()
-        updateIcon()
-        refresh()
-        let statsTimer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
-            self?.stats.sample()
+        hover?.willShow = { [weak self] in
+            self?.stats.sampleThermals()
             self?.updateIcon()
         }
-        RunLoop.main.add(statsTimer, forMode: .common)
-        let timer = Timer(timeInterval: 3, repeats: true) { [weak self] _ in self?.refresh() }
+        // Finding the temperature sensors is slow, so do it now rather than when the hover panel first opens.
+        stats.sample(includingThermals: true)
+        updateIcon()
+        refresh()
+        startStatsTimer()
+        let timer = Timer(timeInterval: 3, repeats: true) { [weak self] _ in self?.refreshIfDue() }
+        timer.tolerance = 0.5
         RunLoop.main.add(timer, forMode: .common)
+        // Nobody can see the stats while the display sleeps, which is most of a closed-lid session.
+        let workspace = NSWorkspace.shared.notificationCenter
+        workspace.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.statsTimer?.invalidate()
+            self?.statsTimer = nil
+        }
+        workspace.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self else { return }
+            self.stats.resetRates()
+            self.sampleStats()
+            self.startStatsTimer()
+            // The helper may take a moment to notice the lid reopening.
+            self.fastRefreshUntil = ProcessInfo.processInfo.systemUptime + 15
+            self.refresh()
+        }
+    }
+
+    private func startStatsTimer() {
+        guard statsTimer == nil else { return }
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.sampleStats() }
+        // Lets macOS combine this with other wakeups. Rates use the measured interval, so they stay accurate.
+        timer.tolerance = 0.1
+        RunLoop.main.add(timer, forMode: .common)
+        statsTimer = timer
+    }
+
+    private func sampleStats() {
+        // Temperatures appear only in the hover panel and the accessibility label.
+        stats.sample(includingThermals: hover?.isShowing == true || NSWorkspace.shared.isVoiceOverEnabled)
+        updateIcon()
+    }
+
+    /// Polls the helper every 3 seconds while something is likely to change, and about every 10 seconds otherwise.
+    private func refreshIfDue() {
+        let now = ProcessInfo.processInfo.systemUptime
+        let settled = status.map { !$0.recovering && $0.lidClosed != true } ?? false
+        guard !settled || startOnLaunch || uncertainStartUntil != nil || now < fastRefreshUntil
+            || historyWindow?.isVisible == true || now - lastRefresh >= 8.5 else { return }
+        refresh()
     }
 
     func menuWillOpen(_ menu: NSMenu) {
@@ -164,6 +207,7 @@ final class LidStatsApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         command("About LidStats", #selector(showAbout))
         command("Settings…", #selector(showSettings), shortcut: ",")
         command("Quit LidStats", #selector(quit), shortcut: "q")
+        refresh()
     }
 
     private func fanMenu(fans: [FanStatus], mode: FanMode, status: Status) -> NSMenuItem {
@@ -221,31 +265,18 @@ final class LidStatsApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             stats.render(active: active, uncertain: uncertain, on: button)
             let note = uncertain ? "Session status unknown · Your Mac may still be kept awake" : nil
             if let note { button.setAccessibilityLabel(note) }
+            guard hover?.isShowing == true else { return }
             var rows = stats.details.rows
             if let mode = status?.fanMode, status?.fans?.isEmpty == false { rows.append(("Fan mode", mode.title)) }
             hover?.update(title: stats.details.title, rows: rows, note: note,
                           fontSize: stats.textSize.hoverFontSize)
-        }
-
-        if stats.canAnimateActiveRing {
-            if ringTimer == nil {
-                let timer = Timer(timeInterval: 0.125, repeats: true) { [weak self] _ in
-                    guard let self, let button = self.item?.button, self.stats.canAnimateActiveRing else { return }
-                    self.stats.updateActiveRing(on: button)
-                }
-                timer.tolerance = 0.02
-                RunLoop.main.add(timer, forMode: .common)
-                ringTimer = timer
-            }
-        } else {
-            ringTimer?.invalidate()
-            ringTimer = nil
         }
     }
 
     private func refresh() {
         guard !busy, !checking else { return }
         checking = true
+        lastRefresh = ProcessInfo.processInfo.systemUptime
         send(Request(action: .status)) { result in
             self.checking = false
             guard !self.busy else { return }
@@ -481,8 +512,7 @@ final class LidStatsApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 SMAppService.openSystemSettingsLoginItems()
             }
         }
-        stats.sample()
-        updateIcon()
+        sampleStats()
         refresh()
     }
 

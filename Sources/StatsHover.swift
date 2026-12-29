@@ -8,6 +8,10 @@ final class StatsHover: NSObject {
     private weak var button: NSStatusBarButton?
     private var showTimer: Timer?
     private var hovering = false
+    /// Whether the panel is open. Its contents only need updating while it is.
+    private(set) var isShowing = false
+    /// Called as the panel opens, to fill in current readings.
+    var willShow: (() -> Void)?
     var enabled = true {
         didSet { if !enabled { hide() } }
     }
@@ -50,6 +54,8 @@ final class StatsHover: NSObject {
         // Same short delay as a system tooltip, so passing over the menu bar doesn't flash it.
         showTimer = Timer.scheduledTimer(withTimeInterval: 0.6, repeats: false) { [weak self] _ in
             guard let self, self.hovering, self.enabled else { return }
+            self.isShowing = true
+            self.willShow?()
             self.panel.orderFrontRegardless()
             self.position()
         }
@@ -63,6 +69,8 @@ final class StatsHover: NSObject {
     func hide() {
         showTimer?.invalidate()
         showTimer = nil
+        guard isShowing else { return }
+        isShowing = false
         panel.orderOut(nil)
     }
 
