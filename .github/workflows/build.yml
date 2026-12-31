@@ -1,9 +1,7 @@
 name: Build installer
 
+# Version tags build and release through release.yml. Run this one by hand for a test package.
 on:
-  pull_request:
-  push:
-    branches: ['**']
   workflow_dispatch:
 
 permissions:

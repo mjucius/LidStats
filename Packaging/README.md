@@ -13,7 +13,7 @@ This creates `dist/LidStats-local.pkg` for development. It uses ad hoc applicati
 
 ## GitHub releases
 
-The **Build installer** workflow compiles and packages LidStats on an Apple Silicon runner without signing credentials. It uploads the unsigned package as a workflow artifact for inspection. The **Release installer** workflow runs only on a version tag in the form `v1.2.0`; other tags don’t start it. It assigns the tag version to the app and installer, signs both, notarizes and staples the installer, and attaches the installer and SHA-256 checksum to a draft GitHub release.
+The **Build installer** workflow runs only when you start it from the Actions tab. It compiles and packages LidStats without signing credentials, then uploads the unsigned package as a workflow artifact for inspection. The **Release installer** workflow runs only on a version tag in the form `v1.2.0`; other tags don’t start it. It assigns the tag version to the app and installer, signs both, notarizes and staples the installer, and attaches the installer and SHA-256 checksum to a draft GitHub release.
 
 Create a tag ruleset for `v*` that restricts tag creation, updates, and deletion to trusted release maintainers. The workflow skips unprotected tags. A separate check confirms that a version tag points to a commit on `main` before starting the signing job. Create a GitHub environment named `release`, and restrict it to release tags. Releases start without a manual approval: the tag ruleset decides who can release, and the workflow only creates a draft. If others can create release tags, add a required reviewer to the environment. Set these protections before adding signing secrets. Add these environment variables and secrets:
 
